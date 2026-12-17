@@ -1,0 +1,24 @@
+# Android/Gradle build output
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Generated or local-only tooling artifacts
+.v2c/
+out/
+__pycache__/
+*.pyc
+*.log
+
+# Build products
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class

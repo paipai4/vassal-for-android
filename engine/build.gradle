@@ -1,0 +1,25 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'org.vassalengine.engine'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 24
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    api 'org.slf4j:slf4j-api:2.0.20'
+    implementation 'org.apache.commons:commons-lang3:3.22.0'
+    implementation 'org.tukaani:xz:1.12'
+    implementation 'commons-io:commons-io:2.22.0'
+    implementation 'commons-codec:commons-codec:1.23.0'
+}
