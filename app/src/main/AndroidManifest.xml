@@ -20,6 +20,7 @@
             android:name=".GameActivity"
             android:exported="false"
             android:screenOrientation="sensorPortrait"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize" />
     </application>
 

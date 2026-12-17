@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.2（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；自 0.1.1 起启用新的公开版本号，后续按版本递增）。
+当前版本：0.1.3（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.3 修复联机聊天输入框被软键盘遮挡并新增发送按钮）。
 
 ## 当前已实现
 
@@ -648,3 +648,4 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
   - `MainActivity.ensureBundledVmods()` 首次启动/版本更新时在后台把 assets 解压到应用私有 `files/modules`（BUNDLED_TAG=0.1.2，带同步锁防止 onCreate/onResume 并发复制竞争），资料库直接显示四张内置模块卡片，可正常开始/导出/删除。
 - **发布版 APK**：`app/build/outputs/apk/release/vassal-for-android-0.1.2-release.apk`（也备份至 `E:\dsh\tmp_count\outputs\vassal-for-android-0.1.2-release.apk`）。签名使用独立 release keystore（`E:\dsh\tmp_count\keys\vassal-for-android-release.jks`，密码文件同目录，不进 git；RSA2048，v2/v3 签名验证通过）。
 - **验证**：全量 JVM 回归仍为 215 模块 / 1946 地图 / 0 失败；release APK `aapt2` 确认 `versionName=0.1.2 versionCode=7 application-label='VASSAL for Android'`，APK 内 4 个 assets/vmods 齐全；模拟器卸载旧版后全新安装 release APK，资料库显示「共 4 个模块」及敦刻尔克/罗盘行动/哈尔科夫攻防战/阿拉曼战役四张卡片，启动无崩溃。
+- **0.1.3 联机实测与聊天输入修复（2026-12-18）**：0.1.2 在官方服务器 `game.vassalengine.org:5050` 实测房间创建/加入、SYNC 局面同步（罗盘行动 18693 字节，含 7 个 Stack 容器）、双向标准 Stack ChangePiece 顺序同步：本地点「下移」发出 `D/<stackId>/Main Map;1587;1094;<重排后子棋子ID>;@@-1`，对端回发 `D/<stackId>/...` 后本地应用，再点「上移」无多余命令、点「下移」按远端后的顺序发出，验证通过。发现软键盘弹出时聊天输入框留在键盘下方且仅靠 IME 发送不够顺手：0.1.3 给 GameActivity 增加 `windowSoftInputMode="adjustResize"`，聊天输入行新增可见「发送」按钮；复测发送 `out_chat_ok` 对端收到 `CHAT&lt;玩家&gt; - out_chat_ok`、本地日志显示 `玩家: out_chat_ok`，对端发来的聊天也正常显示。版本 `versionName=0.1.3`、`versionCode=8`；release APK `app/build/outputs/apk/release/vassal-for-android-0.1.3-release.apk`（副本 `E:\dsh\tmp_count\outputs\vassal-for-android-0.1.3-release.apk`）。

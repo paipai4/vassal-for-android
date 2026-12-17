@@ -4439,7 +4439,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         char nl = 10;
         StringBuilder sb = new StringBuilder();
-        sb.append("VASSAL for Android 0.1.2").append(nl);
+        sb.append("VASSAL for Android 0.1.3").append(nl);
         if (module != null) {
             sb.append("模块：").append(module.name).append(nl);
             sb.append("版本：").append(module.version).append(nl);
@@ -4966,9 +4966,25 @@ public class GameActivity extends Activity implements BoardView.Listener {
             }
             return false;
         });
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.addView(chatInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button sendBtn = new Button(this);
+        sendBtn.setText("发送");
+        sendBtn.setAllCaps(false);
+        VassalUi.styleButton(sendBtn, 12, this);
+        sendBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        sendBtn.setMinHeight(dp(38));
+        sendBtn.setMinimumHeight(dp(38));
+        sendBtn.setOnClickListener(v -> sendChat());
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sendLp.leftMargin = dp(4);
+        inputRow.addView(sendBtn, sendLp);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         inputLp.setMargins(0, dp(2), 0, 0);
-        chatBody.addView(chatInput, inputLp);
+        chatBody.addView(inputRow, inputLp);
         chatPanel.addView(chatBody, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
