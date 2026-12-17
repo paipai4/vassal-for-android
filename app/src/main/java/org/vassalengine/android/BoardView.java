@@ -9525,6 +9525,7 @@ public class BoardView extends View {
         onlineBaselineProps.clear();
         onlineBaselineContainers.clear();
         if (module == null) return;
+        if (onlineMode || restoringOnline) syncLocalStackContainers();
         ensureOnlineIds();
         onlineBaseline.putAll(collectCurrentWires());
         onlineBaselineProps.putAll(globalProps);
@@ -9564,6 +9565,7 @@ public class BoardView extends View {
     public String buildLocalOnlineCommands(String playerId) {
         if (!onlineMode || module == null) return null;
         ensureOnlineIds();
+        syncLocalStackContainers();
         Map<String, PieceWire> cur = collectCurrentWires();
         List<String> cmds = new ArrayList<String>();
         for (Map.Entry<String, PieceWire> en : cur.entrySet()) {
@@ -9598,13 +9600,19 @@ public class BoardView extends View {
         }
         for (Map.Entry<String, ContainerInfo> en : restoreContainers.entrySet()) {
             ContainerInfo c = en.getValue();
-            if (c == null || !c.deck || en.getKey() == null || en.getKey().isEmpty()) {
+            if (c == null || en.getKey() == null || en.getKey().isEmpty()) {
                 continue;
             }
             String sig = encodeContainerState(c);
             String oldSig = onlineBaselineContainers.get(en.getKey());
-            if (oldSig == null || !oldSig.equals(sig)) {
-                cmds.add(encodeDeckChangeCommand(en.getKey(), c));
+            if (c.deck) {
+                if (oldSig == null || !oldSig.equals(sig)) {
+                    cmds.add(encodeDeckChangeCommand(en.getKey(), c));
+                }
+            } else if (oldSig == null) {
+                cmds.add(encodeOnlineAddContainer(en.getKey(), "stack", sig));
+            } else if (!oldSig.equals(sig)) {
+                cmds.add(encodeOnlineChange(en.getKey(), sig));
             }
         }
         for (TurnTrackerModel tm : turnTrackers) {
@@ -9662,6 +9670,7 @@ public class BoardView extends View {
     public String buildOnlineRestoreStream(String playerId, String playerName, String playerSide) {
         if (module == null) return "";
         ensureOnlineIds();
+        syncLocalStackContainers();
         LinkedHashMap<String, List<GPiece>> byMap = new LinkedHashMap<String, List<GPiece>>();
         for (VmodModule.MapDef md : module.maps) {
             List<GPiece> list = mapPieces.get(md.name);
@@ -9781,6 +9790,7 @@ public class BoardView extends View {
         if (getWidth() > 0) fitToScreen();
         restoringOnline = false;
         autoAttachPieces(allPiecesUnique());
+        applyAllStackContainerOrders();
         resetOnlineBaseline();
         Log.d(TAG, "online restore done pieces=" + (pieces == null ? -1 : pieces.size())
             + " maps=" + mapPieces.size() + " offmap=" + onlineOffMap.size());
@@ -10127,6 +10137,7 @@ public class BoardView extends View {
             if (c != null) {
                 restoreContainers.put(id, c);
                 onlineContainerDeck.put(id, c.deck);
+                if (!c.deck) updateContainer(id, c);
             }
             return;
         }
@@ -10306,6 +10317,127 @@ public class BoardView extends View {
                 c.children.clear();
                 c.children.addAll(keep);
             }
+        }
+    }
+
+    private static String encodeOnlineAddContainer(String id, String type, String state) {
+        return "+/" + new Seq.Encoder('/').append(id).append(type).append(state).getValue();
+    }
+
+    /**
+     * Keep generic map Stack containers in restoreContainers synchronized with
+     * the local bottom-to-top piece list order. VASSAL encodes stack order in
+     * the Stack player's state (map;x;y;pieceId...;@@layer); ChangePiece on the
+     * stack id is how desktop VASSAL broadcasts Move Up/Down/Top/Bottom.
+     */
+    private void syncLocalStackContainers() {
+        if (module == null) return;
+        Set<String> deckChildren = new HashSet<String>();
+        for (ContainerInfo c : restoreContainers.values()) {
+            if (c != null && c.deck) deckChildren.addAll(c.children);
+        }
+        List<String> stackIds = new ArrayList<String>();
+        List<ContainerInfo> stacks = new ArrayList<ContainerInfo>();
+        for (Map.Entry<String, ContainerInfo> en : restoreContainers.entrySet()) {
+            ContainerInfo c = en.getValue();
+            if (c != null && !c.deck && en.getKey() != null && !en.getKey().isEmpty()) {
+                stackIds.add(en.getKey());
+                stacks.add(c);
+            }
+        }
+        boolean[] containerUsed = new boolean[stacks.size()];
+        for (Map.Entry<String, List<GPiece>> en : mapPieces.entrySet()) {
+            String mapName = canonicalMapName(en.getKey());
+            List<GPiece> list = en.getValue();
+            if (list == null || list.isEmpty()) continue;
+            boolean[] used = new boolean[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                if (used[i]) continue;
+                GPiece seed = list.get(i);
+                if (seed == null || seed.vassalId == null || seed.vassalId.isEmpty()
+                    || deckChildren.contains(seed.vassalId)) {
+                    used[i] = true;
+                    continue;
+                }
+                if ("true".equals(seed.getProperty("NoStack"))) {
+                    used[i] = true;
+                    continue;
+                }
+                List<GPiece> group = new ArrayList<GPiece>();
+                group.add(seed);
+                used[i] = true;
+                for (int j = i + 1; j < list.size(); j++) {
+                    if (used[j]) continue;
+                    GPiece q = list.get(j);
+                    if (q == null || q.vassalId == null || q.vassalId.isEmpty()) continue;
+                    if (!sameStackPos(seed, q) || deckChildren.contains(q.vassalId)
+                        || "true".equals(q.getProperty("NoStack"))) continue;
+                    group.add(q);
+                    used[j] = true;
+                }
+                if (group.size() < 2) continue;
+                Set<String> groupSet = new HashSet<String>();
+                for (GPiece q : group) groupSet.add(q.vassalId);
+                int best = -1, bestScore = -1;
+                for (int k = 0; k < stacks.size(); k++) {
+                    if (containerUsed[k]) continue;
+                    ContainerInfo c = stacks.get(k);
+                    String cmap = c.map == null ? "" : canonicalMapName(c.map);
+                    if (!cmap.equals(mapName)) continue;
+                    Set<String> cset = new HashSet<String>(c.children);
+                    if (cset.equals(groupSet)) { best = k; bestScore = Integer.MAX_VALUE; break; }
+                    int overlap = 0;
+                    for (String id : c.children) if (groupSet.contains(id)) overlap++;
+                    if (overlap > 0 && overlap > bestScore) { best = k; bestScore = overlap; }
+                }
+                ContainerInfo target;
+                if (best >= 0) {
+                    containerUsed[best] = true;
+                    target = stacks.get(best);
+                } else {
+                    String cid = allocStackContainerId();
+                    target = new ContainerInfo();
+                    target.deck = false;
+                    restoreContainers.put(cid, target);
+                    onlineContainerDeck.put(cid, false);
+                }
+                target.map = mapName;
+                target.x = Math.round(seed.x);
+                target.y = Math.round(seed.y);
+                target.children.clear();
+                for (GPiece q : group) target.children.add(q.vassalId);
+            }
+        }
+    }
+
+    private String allocStackContainerId() {
+        String cid;
+        do {
+            cid = String.valueOf(nextOnlineId++);
+        } while (restoreContainers.containsKey(cid) || onlineFindPieceById(cid) != null || onlineOffMap.containsKey(cid));
+        return cid;
+    }
+
+    private boolean looksLikeStackState(String state) {
+        if (state == null) return false;
+        List<String> f = Seq.split(state, ';');
+        if (f.size() < 5) return false;
+        boolean hasLayer = false;
+        int knownIds = 0;
+        for (int i = 3; i < f.size(); i++) {
+            String s = f.get(i);
+            if (s == null || s.isEmpty()) continue;
+            if (s.startsWith("@@")) { hasLayer = true; continue; }
+            if (onlineFindPieceById(s) != null) knownIds++;
+        }
+        return hasLayer && knownIds >= 2;
+    }
+
+    private void applyAllStackContainerOrders() {
+        for (Map.Entry<String, ContainerInfo> en : restoreContainers.entrySet()) {
+            ContainerInfo c = en.getValue();
+            if (c == null || c.deck || en.getKey() == null || en.getKey().isEmpty()) continue;
+            updateContainer(en.getKey(), c);
         }
     }
 
@@ -10909,6 +11041,15 @@ public class BoardView extends View {
                 if (c != null) {
                     updateContainer(id, c);
                     Log.d(TAG, "online container updated id=" + id + " deck=" + deck + " children=" + c.children.size());
+                }
+            } else if (looksLikeStackState(newState)) {
+                // Stack ChangePiece whose container id was not previously seen on
+                // this client (e.g. Android-created stack or remote reorder).
+                ContainerInfo c = parseOnlineContainer("stack", newState, "");
+                if (c != null) {
+                    restoreContainers.put(id, c);
+                    onlineContainerDeck.put(id, false);
+                    updateContainer(id, c);
                 }
             }
             return;

@@ -54,6 +54,14 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT_SAVE = 1002;
     private static final int REQ_EXPORT = 1003;
     private static final int REQ_IMPORT_EXT = 1004;
+    private static final String BUNDLED_TAG = "0.1.2";
+    private static final Object BUNDLED_LOCK = new Object();
+    private static final String[][] BUNDLED_VMODS = {
+        {"alamein.vmod", "阿拉曼战役.vmod"},
+        {"kharkov.vmod", "哈尔科夫攻防战.vmod"},
+        {"compass.vmod", "罗盘行动.vmod"},
+        {"dunkirk.vmod", "敦刻尔克.vmod"}
+    };
 
     private static class ExtMeta {
         File file;
@@ -177,13 +185,13 @@ public class MainActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(10), 0, 0, 0);
         TextView appTitle = new TextView(this);
-        appTitle.setText("VASSAL 资料库");
+        appTitle.setText("VASSAL for Android");
         appTitle.setTextColor(VassalUi.TEXT_DARK);
         appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         appTitle.setTypeface(Typeface.DEFAULT_BOLD);
         titles.addView(appTitle);
         TextView subtitle = new TextView(this);
-        subtitle.setText("已导入 APK 的模块与存档保存在本机，点击即可开始或续玩");
+        subtitle.setText("内置模块与导入的存档保存在本机，点击即可开始或续玩");
         subtitle.setTextColor(VassalUi.TEXT_MUTED);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         titles.addView(subtitle);
@@ -643,7 +651,47 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void ensureBundledVmods() {
+        synchronized (BUNDLED_LOCK) {
+            File dir = modulesDir();
+            android.content.SharedPreferences prefs = getSharedPreferences("vassal", MODE_PRIVATE);
+            boolean refresh = !BUNDLED_TAG.equals(prefs.getString("bundledVmodsTag", ""));
+            boolean allOk = true;
+            for (String[] entry : BUNDLED_VMODS) {
+                File dest = new File(dir, entry[1]);
+                if (!refresh && dest.isFile() && dest.length() > 0) continue;
+                File tmp = new File(dir, ".bundled_" + entry[0] + ".tmp");
+                try (InputStream in = getAssets().open("vmods/" + entry[0]);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    out.getFD().sync();
+                } catch (Throwable t) {
+                    android.util.Log.w("VassalMain", "bundled copy failed " + entry[0], t);
+                    try { tmp.delete(); } catch (Throwable ignored) {}
+                    allOk = false;
+                    continue;
+                }
+                if (dest.exists()) dest.delete();
+                if (!tmp.renameTo(dest)) {
+                    try {
+                        java.nio.file.Files.move(tmp.toPath(), dest.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } catch (Throwable t) {
+                        android.util.Log.w("VassalMain", "bundled rename failed " + entry[1], t);
+                        allOk = false;
+                    }
+                }
+            }
+            if (refresh && allOk) {
+                prefs.edit().putString("bundledVmodsTag", BUNDLED_TAG).apply();
+            }
+        }
+    }
+
     private List<ModuleMeta> scanModules(File ext) {
+        ensureBundledVmods();
         List<File> files = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         collectFiles(modulesDir(), ".vmod", files, seen);

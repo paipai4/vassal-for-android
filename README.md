@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.1（自 0.1.1 起启用新的公开版本号，后续按版本递增；此前内部阶段记录见下方历史章节）。
+当前版本：0.1.2（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；自 0.1.1 起启用新的公开版本号，后续按版本递增）。
 
 ## 当前已实现
 
@@ -636,3 +636,15 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
 - **Swing 窗口等价**：桌面独立窗口（Chart/HTML 图表、Notes、Predefined Setup、Help/PDF、地图浮动窗口、Inventory、TurnTracker、ChessClock、LOS、Flare、偏好设置等）均由 Android 原生桌面风格 `VassalDialog`/浮动地图窗口/面板提供功能等价实现（无编辑器）；剩余差异是 Android 不运行 Swing/AWT 窗口本身，而非缺少对应功能入口。
 - **验证**：`CheckRsrRules`（阶段推进、补给高亮 353/791 格、VP 251、选中单位发起战斗并结算 `D1`、OCS 旧棋子转换成功且无关普通棋子不误转）、`CheckOcsFlightVlog`（OCS-new-view 编解码 round-trip、OCS-views 全量命令、vlog LOG/UNDO 回放命令 4 条）通过；全量 JVM 回归 `SUMMARY modules=215 maps=1946 palette=107474 decoded=157475 failed=0`；APK 构建安装并在模拟器启动 RSR 场景，点击 Advance 正常输出补给检查日志。
 - **客观边界（如实记录）**：OCS 自定义六角标注的上游 `OcsHexGridNumberingOverride` 未逐标签反解，`OcsAirZone` 标签坐标按主网格近似换算；Rsr 骰子使用确定性公式而非桌面 RNG 流、撤退由玩家手动拖动完成、Offboard 箱子坐标沿用棋子原布局、`RsrTrait` 完整键命令菜单尚未逐项复刻；官方库仍以本地 208 个官方模块+7 测试夹具做回归（未下载全库 3641，约 100GB+），全库构成/抽样分析见上一批记录。
+
+### 0.1.2 发布准备：内置 vmod 与联机堆叠同步（2026-12-18）
+- **应用命名/版本**：项目名 **VASSAL for Android**；`versionName 0.1.2`、`versionCode 7`（0.1.1 基础上递增）；AndroidManifest label、关于页、README 与首页标题同步。GitHub 私有仓库 `https://github.com/paipai4/vassal-for-android`。
+- **联机堆叠顺序同步（ChangePiece/Stack 状态）**：
+  - `BoardView.syncLocalStackContainers` 按本地底→顶棋子顺序维护每个多枚堆叠的虚拟 Stack 容器（map;x;y;id1;id2;...;@@layer）；新增/变化时通过标准 VASSAL `ChangePiece`（`D/<stackId>/<stackState>`）或 `+/<stackId>/stack/<state>` 发出，恢复流 `buildOnlineRestoreStream` 同时携带 Stack 容器，兼容桌面 VASSAL 的 Stack 状态格式。
+  - `applyRemoteChange` 支持已登记容器与未知 Stack id（按 `@@layer` 与子棋子 id 识别），调用 `updateContainer` 重排本地 `mapPieces`；`applyRemoteAdd`/`endOnlineRestore` 对 Stack 容器立即/恢复后重排子棋子顺序；`resetOnlineBaseline`/`buildLocalOnlineCommands` 同步 Stack 容器基线，避免重复发送或漏发。
+  - 堆叠展开间距/双击缩放/详情弹窗冲突/上移·下移·置顶·置底按钮（上一轮）保留。
+- **内置四个 vmod（APK assets/vmods）**：
+  - `alamein.vmod`（阿拉曼战役，9.06MB）、`kharkov.vmod`（哈尔科夫攻防战，14.51MB，自 `E:\game\sheji\德国坦克军团系列` 复制并已统一复制到 `E:\dsh\vmods`）、`compass.vmod`（罗盘行动，1.52MB）、`dunkirk.vmod`（敦刻尔克，3.71MB）。
+  - `MainActivity.ensureBundledVmods()` 首次启动/版本更新时在后台把 assets 解压到应用私有 `files/modules`（BUNDLED_TAG=0.1.2，带同步锁防止 onCreate/onResume 并发复制竞争），资料库直接显示四张内置模块卡片，可正常开始/导出/删除。
+- **发布版 APK**：`app/build/outputs/apk/release/vassal-for-android-0.1.2-release.apk`（也备份至 `E:\dsh\tmp_count\outputs\vassal-for-android-0.1.2-release.apk`）。签名使用独立 release keystore（`E:\dsh\tmp_count\keys\vassal-for-android-release.jks`，密码文件同目录，不进 git；RSA2048，v2/v3 签名验证通过）。
+- **验证**：全量 JVM 回归仍为 215 模块 / 1946 地图 / 0 失败；release APK `aapt2` 确认 `versionName=0.1.2 versionCode=7 application-label='VASSAL for Android'`，APK 内 4 个 assets/vmods 齐全；模拟器卸载旧版后全新安装 release APK，资料库显示「共 4 个模块」及敦刻尔克/罗盘行动/哈尔科夫攻防战/阿拉曼战役四张卡片，启动无崩溃。
