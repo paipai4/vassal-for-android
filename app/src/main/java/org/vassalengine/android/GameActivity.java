@@ -6296,6 +6296,13 @@ public class GameActivity extends Activity implements BoardView.Listener {
                         ? "倒序" : dp.reverseCommand;
                     actionBar.addView(mkBottomButton(label, v -> boardView.reverseDeck(p)));
                 }
+                if (dp != null && dp.reshufflable && deckCards > 0
+                    && dp.reshuffleCommand != null && !dp.reshuffleCommand.trim().isEmpty()
+                    && dp.reshuffleTarget != null && !dp.reshuffleTarget.trim().isEmpty()) {
+                    actionBar.addView(mkBottomButton(dp.reshuffleCommand, v -> {
+                        if (boardView.sendDeckToTarget(p)) refreshChat();
+                    }));
+                }
                 boolean fd = boardView.isDeckFaceDown(p);
                 String flipLabel;
                 if (dp == null) {

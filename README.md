@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.4（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.4 修复多棋盘拼接/BoardPicker 选板、复杂模组内存溢出、已移动标记缺失与辅助表浮动窗口交互）。
+当前版本：0.1.5（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.5 修复复杂模块（EAK）牌堆归堆/手牌抽牌/弃牌重洗流程：浮动地图窗抽牌按钮、按键外层到内层执行顺序、DeckName 与 `{表达式}` 解析、空牌堆容器和拖放归堆）。
 
 ## 当前已实现
 
@@ -669,3 +669,14 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
 - **验证**：全量 JVM 模块回归 `SUMMARY modules=226 maps=1957 palette=107670 decoded=157861 failed=8`，其中 8 个失败全部为 `E:\dsh\vmods\_partial` 下损坏/截断的 zip（`zip END header not found`），根目录真实模块与 `_tests` 218 个全部通过；模拟器实测 PoG 选板后只剩 1 张 Classic 地图、Objective Moscow 4 板 2×2 无缝拼接、AWAW Counter Trays 打开/切页/拖动窗口/边缘缩放/放大与平移/图表缩放/跨标签移动算子均通过。
 - **仍存边界**：BoardPicker 逆向选板/多板自定义排列（当前多选按列表顺序水平排列）、`reversed` 板的 180° 渲染/坐标映射、全库 3641 个官方模块未逐一实机回归（仅本地集合回归与抽样）；此前 OCS/Rsr 等自定义规则近似与 Swing 1:1 边界不变。
 
+
+### 0.1.5 修复 EAK 牌堆归堆、手牌抽牌与弃牌重洗（2026-12-18）
+- **EAK（Enemy Action: Kharkov）牌堆/手牌流程**：
+  - 浮动地图窗（如 Soviet Hand / Soviet Command Card Display）中的 `ActionButton` 热点在点击松开时触发，并支持 `PlayerHand` 横向展开后的视觉坐标校正；修复手牌窗口抽牌按钮无法点击。
+  - `BoardView.dispatchKey` 按 VASSAL `Decorator.keyEvent` 从外层 trait 到内层执行（`setprop` 先于 `globalkey`），修复 EAK 抽牌按钮先发 `GlobalKeyCommand` 导致 `CardNum` 仍为空的问题。
+  - `lookupTextProperty` 暴露 `DeckName`/`DeckPosition`；新增 `formatValue` 解析 `$属性$` 与 `{表达式}`（`SetGlobalProperty` 的 `{CardSlot}`、报表/传送字段），过滤器仍保留原始 `{}` 交由属性表达式求值。
+  - `handleGlobalKeyTrait`/`applyGlobalKey`/`findSendToCounter` 在小中型模块（≤8000 个初始棋子、≤160 张地图）按需加载全部地图；`GlobalKeyCommand` 按 VASSAL `GlobalCommandVisitor.visitDeck` 语义遍历牌堆（每牌堆 `selectFromDeckExpression` 限制、`Always` 洗牌随机顺序、顶牌优先），修复 EAK `DrawCards` 一次只从抽牌堆抽 1 张。
+  - 为每个 `DrawPile`（含初始空牌堆）建立确定性 `ContainerInfo`；拖动/传送/跨地图移动与弹窗/辅助表转移统一执行 `settleDeckAfterMove`：落在牌堆范围内吸附到牌堆中心并归堆，离开则移出牌堆；修复次要卡拖入抽牌堆、弃牌落入对应弃牌堆、`SendToLocation` 落点归堆与空牌堆不可归堆。
+  - 操作条新增 `reshufflable + reshuffleCommand + reshuffleTarget` 的“重洗送入目标牌堆”按钮（如 EAK `Send Cards to Soviet Draw Pile` / `Send Cards to Available Supplemental Cards Deck`），`sendDeckToTarget` 整体移动牌堆并同步地图列表与撤销快照。
+  - `PlayerHand` 浮动窗的 `worldW/worldH` 纳入棋盘尺寸，牌堆成员不再参与手牌横向展开；已抽到手上的牌、牌堆顶牌显示与牌堆计数保持一致。
+- **验证**：EAK 模块（v1.32，New Game／Referee-Solitaire）模拟器实测：次要卡从可用增援牌堆拖入抽牌堆后计数由 6→7 且选中牌可展开牌堆操作条；点击手牌区 `SovDrawCardsButton` 成功从抽牌堆抽 1 张到 Soviet Hand（日志 `CardNum = sc1`、`EAKh-sovcards-P-01_Init-Prim → 地图 Soviet Hand`，抽牌堆 6→5）；把 `EAKh-sovcards-P-09_Reinf3` 拖出后点「Discard」进入 `Soviet Discarded Supplemental Cards`（1 张），再点「Send Cards to Available Supplemental Cards Deck」后弃牌堆清零、可用增补牌堆由 11→12。全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（8 个失败仍全为 `_partial` 截断 zip，根目录与 `_tests` 全部通过，EAK 加载 7 地图/371 面板/561 解码）。

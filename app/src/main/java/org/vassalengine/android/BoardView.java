@@ -781,6 +781,7 @@ public class BoardView extends View {
     }
 
     private List<GPiece> loadMapPieces(VmodModule.MapDef md) {
+        ensureDeckContainers(md);
         List<GPiece> list = new ArrayList<>();
         int deckSeq = 0;
         for (VmodModule.SetupPiece sp : md.setupPieces) {
@@ -1430,6 +1431,18 @@ public class BoardView extends View {
         if (mw.md != null && mw.md.playerHand) {
             mw.worldW = 200f;
             mw.worldH = 200f;
+            if (module != null) {
+                float[] total = new float[2];
+                float[][] lay = layoutBoards(mw.md, total);
+                if (total[0] > 0f) mw.worldW = Math.max(mw.worldW, total[0]);
+                if (total[1] > 0f) mw.worldH = Math.max(mw.worldH, total[1]);
+                mw.boardLefts.clear();
+                mw.boardTops.clear();
+                for (int i = 0; i < lay.length; i++) {
+                    mw.boardLefts.add(lay[i][0]);
+                    mw.boardTops.add(lay[i][1]);
+                }
+            }
             layoutHandWindow(mw);
             return;
         }
@@ -1483,7 +1496,7 @@ public class BoardView extends View {
         List<List<GPiece>> groups = new ArrayList<>();
         List<float[]> anchors = new ArrayList<>();
         for (GPiece p : list) {
-            if (p == null) continue;
+            if (p == null || isDeckPiece(p)) continue;
             int found = -1;
             for (int gi = 0; gi < anchors.size(); gi++) {
                 float[] a = anchors.get(gi);
@@ -1499,8 +1512,8 @@ public class BoardView extends View {
             }
             groups.get(found).add(p);
         }
-        float maxR = 200f;
-        float maxB = 200f;
+        float maxR = Math.max(200f, mw.worldW);
+        float maxB = Math.max(200f, mw.worldH);
         float gap = mw.md.handSepX > 0 ? mw.md.handSepX : 12f;
         for (int gi = 0; gi < groups.size(); gi++) {
             float ax = anchors.get(gi)[0];
@@ -3445,7 +3458,25 @@ public class BoardView extends View {
             } else if (windowTouchMode == 2 && windowDragPiece != null) {
                 GPiece p = windowDragPiece;
                 if (!windowPieceDragging) {
-                    if (action == MotionEvent.ACTION_UP) select(p);
+                    if (action == MotionEvent.ACTION_UP) {
+                        boolean fired = false;
+                        float wx = (x - mw.fitTx) / Math.max(0.0001f, mw.fitScale);
+                        float wy = (y - mw.fitTy) / Math.max(0.0001f, mw.fitScale);
+                        float abx = wx;
+                        float aby = wy;
+                        float[] hv = mw.handVisual.get(p);
+                        if (hv != null) {
+                            abx -= hv[0] - p.x;
+                            aby -= hv[1] - p.y;
+                        }
+                        Trait ab = p.hitActionButton(abx, aby);
+                        if (ab != null) {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                            fireActionButton(p, ab);
+                            fired = true;
+                        }
+                        if (!fired) select(p);
+                    }
                 } else if (action == MotionEvent.ACTION_UP && !mw.rect.contains(x, y) && piecesVisible) {
                     transferWindowPieceToMain(mw, p, x, y);
                 } else if (action == MotionEvent.ACTION_UP && mw.contentRect.contains(x, y)) {
@@ -3522,14 +3553,10 @@ public class BoardView extends View {
             select(p);
             return;
         }
-        String cid = findDeckContainerId(p);
-        if (cid != null) {
-            ContainerInfo c = restoreContainers.get(cid);
-            if (c != null) c.children.remove(p.vassalId);
-        }
         for (Trait t : p.traits) {
             if ("markmoved".equals(t.kind)) t.hasMoved = true;
         }
+        settleDeckAfterMove(p, mw.md);
         p.recordTrailMove(mw.md.name, windowPieceStartX, windowPieceStartY, mw.md.name);
         applyMapMoveKey(mw.md, java.util.Collections.singletonList(p));
         lastMovedPieces.clear();
@@ -3543,11 +3570,7 @@ public class BoardView extends View {
     private void transferWindowPieceToMain(MapWindow mw, GPiece p, float screenX, float screenY) {
         if (mw == null || p == null || map == null || module == null) return;
         if (mw.md == map) return;
-        String cid = findDeckContainerId(p);
-        if (cid != null) {
-            ContainerInfo c = restoreContainers.get(cid);
-            if (c != null) c.children.remove(p.vassalId);
-        }
+        removeFromDeck(p);
         List<GPiece> fromList = mapPieces.get(mw.md.name);
         if (fromList != null) fromList.remove(p);
         float nx = screenToWorldX(screenX);
@@ -3561,6 +3584,7 @@ public class BoardView extends View {
         p.y = ny;
         if (pieces == null) pieces = new ArrayList<GPiece>();
         pieces.add(p);
+        settleDeckAfterMove(p, map);
         for (Trait t : p.traits) {
             if ("markmoved".equals(t.kind)) t.hasMoved = true;
         }
@@ -4117,12 +4141,7 @@ public class BoardView extends View {
     }
 
     private void removeChartDeckMembership(GPiece p) {
-        if (p == null) return;
-        String cid = findDeckContainerId(p);
-        if (cid != null) {
-            ContainerInfo c = restoreContainers.get(cid);
-            if (c != null) c.children.remove(p.vassalId);
-        }
+        removeFromDeck(p);
     }
 
     private List<GPiece> chartPieceList(VmodModule.MapDef md) {
@@ -4144,7 +4163,7 @@ public class BoardView extends View {
             p.x = sn[0];
             p.y = sn[1];
         }
-        removeChartDeckMembership(p);
+        settleDeckAfterMove(p, cwDragMap);
         if (shouldAutoMarkMoved(cwDragMap)) {
             for (Trait t : p.traits) if ("markmoved".equals(t.kind)) t.hasMoved = true;
         }
@@ -4183,6 +4202,7 @@ public class BoardView extends View {
         }
         p.x = wx;
         p.y = wy;
+        settleDeckAfterMove(p, to);
         if (shouldAutoMarkMoved(to)) {
             for (Trait t : p.traits) if ("markmoved".equals(t.kind)) t.hasMoved = true;
         }
@@ -5330,6 +5350,7 @@ public class BoardView extends View {
                             }
                             boolean moved = map != null && (Math.abs(bx - q.x) > 0.001f || Math.abs(by - q.y) > 0.001f);
                             if (moved) {
+                                settleDeckAfterMove(q, map);
                                 q.recordTrailMove(map.name, bx, by, map.name);
                                 String newLoc = counterDetailLocation(map, q.x, q.y);
                                 if (!dragOldLoc.equals(newLoc)) logMapMoveReport(map, q, dragOldLoc, newLoc, false);
@@ -6531,6 +6552,78 @@ public class BoardView extends View {
         return sb.toString();
     }
 
+    /**
+     * Evaluate a module value / report format: $property$ references plus VASSAL
+     * {BeanShell/expression} segments. Filter expressions must keep using
+     * formatText so their braces remain for matchesFilter/ExprEval.
+     */
+    private String formatValue(String fmt, GPiece p) {
+        if (fmt == null) {
+            return "";
+        }
+        String s = formatText(fmt, p);
+        if (s.indexOf('{') < 0) {
+            return s;
+        }
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < s.length()) {
+            int a = s.indexOf('{', i);
+            if (a < 0) {
+                sb.append(s, i, s.length());
+                break;
+            }
+            sb.append(s, i, a);
+            int b = findExprClose(s, a + 1);
+            if (b < 0) {
+                sb.append(s, a, s.length());
+                break;
+            }
+            String expr = s.substring(a + 1, b).trim();
+            boolean evaluated = false;
+            if (expr.isEmpty()) {
+                evaluated = true;
+            } else {
+                try {
+                    Object v = VASSAL.android.player.ExprEval.eval(expr, p, this::lookupTextProperty);
+                    if (v != null) {
+                        sb.append(VASSAL.android.player.ExprEval.asString(v));
+                        evaluated = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!evaluated) {
+                sb.append(s, a, b + 1);
+            }
+            i = b + 1;
+        }
+        return sb.toString();
+    }
+
+    private static int findExprClose(String s, int from) {
+        int depth = 1;
+        char quote = 0;
+        for (int i = from; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
     private String lookupTextProperty(String key, GPiece p) {
         if (key == null) {
             return "";
@@ -6546,6 +6639,18 @@ public class BoardView extends View {
             }
             if ("CurrentZone".equals(key) || "ZoneName".equals(key) || "zoneName".equals(key)) {
                 return zoneNameAt(pmd, p.x, p.y);
+            }
+            if ("DeckName".equals(key)) {
+                return deckNameForPiece(p);
+            }
+            if ("DeckPosition".equals(key)) {
+                String cid = findDeckContainerId(p);
+                ContainerInfo c = cid == null ? null : restoreContainers.get(cid);
+                if (c != null && p.vassalId != null) {
+                    int idx = c.children.indexOf(p.vassalId);
+                    if (idx >= 0) return String.valueOf(c.children.size() - idx);
+                }
+                return "0";
             }
             if ("LocationName".equals(key) || "locationName".equals(key) || "CurrentLocation".equals(key)) {
                 return pmd == null ? "" : counterDetailLocation(pmd, p.x, p.y);
@@ -6659,9 +6764,11 @@ public class BoardView extends View {
             && !module.ocs.userCanChange(p)) {
             return;
         }
-        // VASSAL dispatches key events from the innermost trait outwards
-        // (Decorator.keyEvent delegates to the inner piece first).
-        for (int i = p.traits.size() - 1; i >= 0; i--) {
+        // VASSAL dispatches key events from the outermost decorator inwards:
+        // Decorator.keyEvent handles its own command before delegating to the
+        // inner piece (EAK buttons rely on SetGlobalProperty running before
+        // the GlobalKeyCommand on the same key).
+        for (int i = 0; i < p.traits.size(); i++) {
             Trait t = p.traits.get(i);
             switch (t.kind) {
                 case "emb2":
@@ -7582,7 +7689,7 @@ public class BoardView extends View {
         }
         String destType = t.sendDestination == null || t.sendDestination.isEmpty()
             ? "L" : t.sendDestination.substring(0, 1).toUpperCase();
-        String mapId = formatText(t.sendMap, p);
+        String mapId = formatValue(t.sendMap, p);
         VmodModule.MapDef target = module == null ? null : module.findMap(mapId);
         if (target == null) {
             target = map;
@@ -7591,13 +7698,13 @@ public class BoardView extends View {
         float destX;
         float destY;
         if ("L".equals(destType)) {
-            destX = parseIntOr(formatText(t.sendX, p), 0);
-            destY = parseIntOr(formatText(t.sendY, p), 0);
-            float[] bo = boardOriginFor(target, formatText(t.sendBoard, p));
+            destX = parseIntOr(formatValue(t.sendX, p), 0);
+            destY = parseIntOr(formatValue(t.sendY, p), 0);
+            float[] bo = boardOriginFor(target, formatValue(t.sendBoard, p));
             destX += bo[0];
             destY += bo[1];
         } else if ("Z".equals(destType)) {
-            String zoneName = formatText(t.sendZone, p);
+            String zoneName = formatValue(t.sendZone, p);
             float[] c = zoneCenterFor(target, zoneName);
             if (c == null) {
                 addLog("[系统] " + p.getName() + "：找不到目标区域(Zone) " + zoneName);
@@ -7606,7 +7713,7 @@ public class BoardView extends View {
             destX = c[0];
             destY = c[1];
         } else if ("R".equals(destType)) {
-            String regionName = formatText(t.sendRegion, p);
+            String regionName = formatValue(t.sendRegion, p);
             float[] c = regionOriginFor(target, regionName);
             if (c == null) {
                 addLog("[系统] " + p.getName() + "：找不到目标区域(Region) " + regionName);
@@ -7615,8 +7722,8 @@ public class BoardView extends View {
             destX = c[0];
             destY = c[1];
         } else if ("G".equals(destType)) {
-            String gridLoc = formatText(t.sendGridLocation, p);
-            String boardName = formatText(t.sendBoard, p);
+            String gridLoc = formatValue(t.sendGridLocation, p);
+            String boardName = formatValue(t.sendBoard, p);
             float[] c = gridLocationFor(target, boardName, gridLoc);
             if (c == null) {
                 addLog("[系统] " + p.getName() + "：找不到格子位置 " + gridLoc);
@@ -7637,10 +7744,10 @@ public class BoardView extends View {
             addLog("[系统] " + p.getName() + "：暂不支持该传送目标类型(" + destType + ")");
             return;
         }
-        int xi = parseIntOr(formatText(t.sendXIndex, p), 0);
-        int yi = parseIntOr(formatText(t.sendYIndex, p), 0);
-        int xo = parseIntOr(formatText(t.sendXOffset, p), 1);
-        int yo = parseIntOr(formatText(t.sendYOffset, p), 1);
+        int xi = parseIntOr(formatValue(t.sendXIndex, p), 0);
+        int yi = parseIntOr(formatValue(t.sendYIndex, p), 0);
+        int xo = parseIntOr(formatValue(t.sendXOffset, p), 1);
+        int yo = parseIntOr(formatValue(t.sendYOffset, p), 1);
         destX += xi * xo;
         destY += yi * yo;
         VmodModule.MapDef ownerMap = ownerMapFor(p);
@@ -7649,12 +7756,14 @@ public class BoardView extends View {
         t.backY = (int) Math.round(p.y);
         t.hasBack = true;
         if (destMap == null || (ownerMap != null && destMap == ownerMap)) {
+            VmodModule.MapDef curMap = ownerMap != null ? ownerMap : destMap;
             float preX = p.x;
             float preY = p.y;
-            float[] sn = (p.ignoresGrid() || (ownerMap != null && ownerMap.playerHand))
+            float[] sn = (p.ignoresGrid() || (curMap != null && curMap.playerHand))
                 ? new float[]{destX, destY} : snapWorld(destX, destY);
             p.x = sn[0];
             p.y = sn[1];
+            if (curMap != null) settleDeckAfterMove(p, curMap);
             if (ownerMap != null && (preX != p.x || preY != p.y)) {
                 if (sendToLocationMoveTrails) {
                     p.recordTrailMove(ownerMap.name, preX, preY, ownerMap.name);
@@ -7842,6 +7951,7 @@ public class BoardView extends View {
         if (module == null) {
             return null;
         }
+        ensureAllMapsLoadedForActions();
         java.util.List<SendTarget> cands = new java.util.ArrayList<>();
         java.util.Set<GPiece> seen = new java.util.HashSet<>();
         for (VmodModule.MapDef md : module.maps) {
@@ -7937,11 +8047,13 @@ public class BoardView extends View {
             }
             p.x = nx;
             p.y = ny;
+            settleDeckAfterMove(p, target);
             return;
         }
         List<GPiece> targetList = piecesForMap(target);
         List<GPiece> fromList = ownerListFor(p);
         if (fromList != null && fromList.remove(p)) {
+            removeFromDeck(p);
             if (selected == p) {
                 selected = null;
                 if (listener != null) {
@@ -7956,6 +8068,7 @@ public class BoardView extends View {
                 }
             }
             targetList.add(p);
+            settleDeckAfterMove(p, target);
             addLog("[系统] " + p.getName() + " → 地图 " + target.name);
         }
     }
@@ -7993,7 +8106,7 @@ public class BoardView extends View {
         if (t.returnKeyId == null || t.returnKeyId.isEmpty() || !t.returnKeyId.equals(keyId)) {
             return;
         }
-        String deckName = t.returnDeckExpr == null ? "" : formatText(t.returnDeckExpr, p);
+        String deckName = t.returnDeckExpr == null ? "" : formatValue(t.returnDeckExpr, p);
         if (deckName.isEmpty() && t.returnDeckId != null) {
             deckName = t.returnDeckId;
         }
@@ -8293,6 +8406,7 @@ public class BoardView extends View {
         List<GPiece> targetList = piecesForMap(target);
         List<GPiece> fromList = ownerListFor(p);
         if (fromList != null && fromList.remove(p)) {
+            removeFromDeck(p);
             if (selected == p) {
                 selected = null;
                 if (listener != null) {
@@ -8307,6 +8421,7 @@ public class BoardView extends View {
                 }
             }
             targetList.add(p);
+            settleDeckAfterMove(p, target);
         }
     }
 
@@ -8343,12 +8458,12 @@ public class BoardView extends View {
         String old = t.dynValue == null ? "" : t.dynValue;
         if (type == 'I') {
             String incRaw = parts.size() > 1 ? parts.get(1) : "1";
-            int inc = parseIntOr(formatText(incRaw, p), 1);
+            int inc = parseIntOr(formatValue(incRaw, p), 1);
             int base = parseIntOr(old, 0);
             t.dynValue = String.valueOf(clampDynValue(t, base + inc));
         } else if (type == 'P') {
             String raw = parts.size() > 1 ? parts.get(1) : "";
-            String val = formatText(raw, p);
+            String val = formatValue(raw, p);
             if (t.dynNumeric) {
                 int v = parseIntOr(val, parseIntOr(old, 0));
                 t.dynValue = String.valueOf(clampDynValue(t, v));
@@ -8356,7 +8471,7 @@ public class BoardView extends View {
                 t.dynValue = val;
             }
         } else if (type == 'R' || type == 'E') {
-            String prompt = parts.size() > 1 ? formatText(parts.get(1), p) : ("输入 " + t.dynKey);
+            String prompt = parts.size() > 1 ? formatValue(parts.get(1), p) : ("输入 " + t.dynKey);
             if (type == 'E') {
                 List<String> options = parseEnumeratedOptions(parts.size() > 2 ? parts.get(2) : "", p);
                 if (!options.isEmpty() && listener != null) {
@@ -8382,10 +8497,10 @@ public class BoardView extends View {
                         return;
                     }
                     if (t.dynNumeric) {
-                        int v = parseIntOr(formatText(val, p), parseIntOr(old, 0));
+                        int v = parseIntOr(formatValue(val, p), parseIntOr(old, 0));
                         t.dynValue = String.valueOf(clampDynValue(t, v));
                     } else {
-                        t.dynValue = formatText(val, p);
+                        t.dynValue = formatValue(val, p);
                     }
                     invalidate();
                 });
@@ -8401,7 +8516,7 @@ public class BoardView extends View {
         if (rawList == null || rawList.isEmpty()) return out;
         for (String raw : Seq.split(rawList, ',')) {
             if (raw == null) continue;
-            String val = formatText(raw, p);
+            String val = formatValue(raw, p);
             String expr = val.trim();
             if (expr.startsWith("{") && expr.endsWith("}") && expr.length() >= 2) {
                 expr = expr.substring(1, expr.length() - 1).trim();
@@ -8438,25 +8553,45 @@ public class BoardView extends View {
         if (depth > 5 || t.gkKeyId.isEmpty() || !t.gkKeyId.equals(keyId)) {
             return;
         }
+        ensureAllMapsLoadedForActions();
         String filter = formatText(t.gkFilter, p);
         int range = t.gkFixedRange ? t.gkRange
-            : parseIntOr(formatText(t.gkRangeProperty, p), t.gkRange);
+            : parseIntOr(formatValue(t.gkRangeProperty, p), t.gkRange);
         float unit = gridUnitForMap(map);
-        java.util.List<GPiece> all = new java.util.ArrayList<>();
+        int deckSelect = parseIntOr(formatValue(
+            t.gkDeckExpr == null || t.gkDeckExpr.isEmpty() ? "-1" : t.gkDeckExpr, p).trim(), -1);
+        java.util.List<GPiece> all = new ArrayList<>();
+        java.util.List<ContainerInfo> decks = new ArrayList<>();
+        Set<String> deckCardIds = new HashSet<>();
+        Set<GPiece> seen = new HashSet<>();
+        for (ContainerInfo c : restoreContainers.values()) {
+            if (c == null || !c.deck || c.map == null) continue;
+            VmodModule.MapDef cmd = module == null ? null : module.findMap(c.map);
+            if (cmd == null) continue;
+            if (t.gkRestrictRange && (map == null || !cmd.name.equals(map.name))) continue;
+            decks.add(c);
+            for (String id : c.children) if (id != null) deckCardIds.add(id);
+        }
         if (t.gkRestrictRange) {
-            all.addAll(pieces);
+            for (GPiece q : pieces) {
+                if (q == null) continue;
+                if (q.vassalId != null && deckCardIds.contains(q.vassalId)) continue;
+                if (seen.add(q)) all.add(q);
+            }
         } else {
-            java.util.Set<GPiece> seen = new java.util.HashSet<>();
             for (List<GPiece> list : mapPieces.values()) {
+                if (list == null) continue;
                 for (GPiece q : list) {
-                    if (seen.add(q)) {
-                        all.add(q);
-                    }
+                    if (q == null) continue;
+                    if (q.vassalId != null && deckCardIds.contains(q.vassalId)) continue;
+                    if (seen.add(q)) all.add(q);
                 }
             }
-            for (GPiece q : pieces) {
-                if (seen.add(q)) {
-                    all.add(q);
+            if (pieces != null) {
+                for (GPiece q : pieces) {
+                    if (q == null) continue;
+                    if (q.vassalId != null && deckCardIds.contains(q.vassalId)) continue;
+                    if (seen.add(q)) all.add(q);
                 }
             }
         }
@@ -8478,6 +8613,38 @@ public class BoardView extends View {
             }
             dispatchKey(q, t.gkGlobalKeyId, depth + 1);
             count++;
+        }
+        // Deck traversal mirrors VASSAL GlobalCommandVisitor.visitDeck:
+        // deckSelect == 0 skips decks, > 0 limits matching cards per deck, < 0 all.
+        if (deckSelect != 0) {
+            for (ContainerInfo c : decks) {
+                VmodModule.DrawPileDef dp = deckConfigFor(c);
+                if (!deckAccessible(c, dp)) continue;
+                List<String> ids = new ArrayList<>(c.children);
+                if (dp != null && "Always".equalsIgnoreCase(dp.shuffleOption)) {
+                    java.util.Collections.shuffle(ids, rng);
+                } else {
+                    java.util.Collections.reverse(ids);
+                }
+                int selectedFromDeck = 0;
+                for (String id : ids) {
+                    if (id == null) continue;
+                    GPiece q = onlineFindPieceById(id);
+                    if (q == null) continue;
+                    if (t.gkRestrictRange) {
+                        float dx = q.x - p.x;
+                        float dy = q.y - p.y;
+                        float maxD = range * unit;
+                        if (dx * dx + dy * dy > maxD * maxD) continue;
+                    }
+                    if (!matchesFilter(q, filter)) continue;
+                    if (!globalTargetMatches(t.gkTarget, q, p)) continue;
+                    dispatchKey(q, t.gkGlobalKeyId, depth + 1);
+                    count++;
+                    selectedFromDeck++;
+                    if (deckSelect > 0 && selectedFromDeck >= deckSelect) break;
+                }
+            }
         }
         if (count > 0 && t.gkReportSingle) {
             // reports are produced by ReportState traits; nothing extra needed here
@@ -8798,7 +8965,7 @@ public class BoardView extends View {
                 fmt = t.reportCycleFormats[t.reportCycleIndex];
             }
         }
-        String text = formatText(fmt, p);
+        String text = formatValue(fmt, p);
         if (text != null && !text.isEmpty()) {
             addLog(text);
             if (listener != null) {
@@ -8833,14 +9000,14 @@ public class BoardView extends View {
         String newVal = old;
         if ("I".equals(type)) {
             String incRaw = parts.size() > 1 ? parts.get(1) : "1";
-            int inc = parseIntOr(formatText(incRaw, p), 1);
+            int inc = parseIntOr(formatValue(incRaw, p), 1);
             int base = parseIntOr(old, 0);
             newVal = String.valueOf(base + inc);
         } else if ("P".equals(type)) {
             String raw = parts.size() > 1 ? parts.get(1) : "";
-            newVal = formatText(raw, p);
+            newVal = formatValue(raw, p);
         } else if ("R".equals(type) || "E".equals(type)) {
-            String prompt = parts.size() > 1 ? formatText(parts.get(1), p) : ("输入 " + propName);
+            String prompt = parts.size() > 1 ? formatValue(parts.get(1), p) : ("输入 " + propName);
             if ("E".equals(type) && listener != null) {
                 List<String> options = parseEnumeratedOptions(parts.size() > 2 ? parts.get(2) : "", p);
                 if (!options.isEmpty()) {
@@ -8862,7 +9029,7 @@ public class BoardView extends View {
                     if (val == null) {
                         return;
                     }
-                    String nv = formatText(val, p);
+                    String nv = formatValue(val, p);
                     globalProps.put(prop, nv);
                     addLog("[属性] " + prop + " = " + nv);
                     commitUndo(beforeProp);
@@ -9064,7 +9231,7 @@ public class BoardView extends View {
             report = report.replace("$oldValue$", oldVal == null ? "" : oldVal)
                 .replace("$newValue$", newVal)
                 .replace("$description$", def.propertyDescription == null ? "" : def.propertyDescription);
-            report = formatWithGlobals(formatText(report, null));
+            report = formatWithGlobals(formatValue(report, null));
             if (!report.trim().isEmpty()) addReportLog("* " + report);
         }
         addLog("[属性] " + def.propertyName + " = " + newVal);
@@ -10361,6 +10528,10 @@ public class BoardView extends View {
                 onlineContainerDeck.put(vc.id, c.deck);
             }
         }
+        for (String mn : new ArrayList<>(loadedMaps)) {
+            VmodModule.MapDef md = module.findMap(mn);
+            if (md != null) ensureDeckContainers(md);
+        }
         VmodModule.MapDef target = (map != null && mapPieces.containsKey(map.name)) ? map : null;
         if (target == null) {
             int best = -1;
@@ -11553,6 +11724,218 @@ public class BoardView extends View {
         return findDeckContainerId(p) != null;
     }
 
+    /**
+     * Create deterministic deck containers for every DrawPile on a map, including
+     * empty decks (e.g. EAK's initially empty Soviet Draw Pile) so drops, reshuffle
+     * targets and deck counts all have a real container to target.
+     */
+    private void ensureDeckContainers(VmodModule.MapDef md) {
+        if (md == null || module == null) return;
+        for (VmodModule.DrawPileDef dp : module.drawPiles) {
+            if (dp == null || dp.name == null || dp.name.isEmpty()) continue;
+            if (dp.mapName != null && !dp.mapName.isEmpty() && !dp.mapName.equals(md.name)) continue;
+            String id = "dp:" + md.name + ":" + Math.round(dp.x) + ":" + Math.round(dp.y) + ":" + dp.name;
+            ContainerInfo c = restoreContainers.get(id);
+            if (c == null) {
+                if (findExistingDeckContainer(md, dp) != null) continue;
+                float[] bo = boardOriginFor(md, dp.owningBoard);
+                c = new ContainerInfo();
+                c.map = md.name;
+                c.x = dp.x + bo[0];
+                c.y = dp.y + bo[1];
+                c.deck = true;
+                c.faceDown = !"Never".equalsIgnoreCase(dp.faceDown)
+                    && !"MenuDefaultUp".equalsIgnoreCase(dp.faceDown);
+                c.deckType = dp.deckType();
+                restoreContainers.put(id, c);
+                onlineContainerDeck.put(id, true);
+            } else {
+                if (c.deckType == null || c.deckType.isEmpty()) c.deckType = dp.deckType();
+                if (c.map == null || c.map.isEmpty() || "null".equals(c.map)) c.map = md.name;
+            }
+        }
+    }
+
+    private ContainerInfo findExistingDeckContainer(VmodModule.MapDef md, VmodModule.DrawPileDef dp) {
+        if (md == null || dp == null || dp.name == null) return null;
+        for (Map.Entry<String, ContainerInfo> en : restoreContainers.entrySet()) {
+            ContainerInfo c = en.getValue();
+            if (c == null || !c.deck) continue;
+            if (c.map == null || !canonicalMapName(c.map).equals(md.name)) continue;
+            VmodModule.DrawPileDef existing = deckConfigFor(c);
+            if (existing != null && dp.name.equals(existing.name)) return c;
+            String type = dp.deckType();
+            if (type != null && !type.isEmpty()
+                && (type.equals(c.deckType) || type.equals(en.getKey()))) return c;
+        }
+        return null;
+    }
+
+    /** Load all maps for global key / send-to-counter actions on small/medium modules. */
+    private void ensureAllMapsLoadedForActions() {
+        if (module == null) return;
+        int total = 0;
+        for (VmodModule.MapDef md : module.maps) {
+            if (md != null && md.setupPieces != null) total += md.setupPieces.size();
+        }
+        if (module.maps.size() > 160 || total > 8000) return;
+        for (VmodModule.MapDef md : module.maps) {
+            if (md == null || md.name == null) continue;
+            if (!loadedMaps.contains(md.name)) {
+                try {
+                    piecesForMap(md);
+                } catch (Throwable t) {
+                    Log.w(TAG, "load map for global action failed: " + md.name, t);
+                }
+            } else {
+                ensureDeckContainers(md);
+            }
+        }
+    }
+
+    private void ensurePieceId(GPiece p) {
+        if (p == null) return;
+        if (p.vassalId == null || p.vassalId.isEmpty()) {
+            ensureOnlineIds();
+        }
+        if (p.vassalId == null || p.vassalId.isEmpty()) {
+            String nid;
+            do {
+                nid = String.valueOf(nextOnlineId++);
+            } while (onlineFindPieceById(nid) != null || restoreContainers.containsKey(nid));
+            p.vassalId = nid;
+        }
+    }
+
+    private boolean removeFromDeck(GPiece p) {
+        if (p == null || p.vassalId == null || p.vassalId.isEmpty()) return false;
+        boolean removed = false;
+        for (ContainerInfo c : restoreContainers.values()) {
+            if (c != null && c.deck && c.children.remove(p.vassalId)) {
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    private boolean addPieceToDeck(GPiece p, ContainerInfo target) {
+        if (p == null || target == null || !target.deck || module == null) return false;
+        ensurePieceId(p);
+        if (p.vassalId == null || p.vassalId.isEmpty()) return false;
+        VmodModule.MapDef targetMap = target.map == null ? null : module.findMap(target.map);
+        if (targetMap == null) return false;
+        for (ContainerInfo c : restoreContainers.values()) {
+            if (c != null && c.deck && c != target) c.children.remove(p.vassalId);
+        }
+        List<GPiece> targetList = onlineListForMap(targetMap.name);
+        if (!targetList.contains(p)) {
+            removeFromAllMaps(p);
+            targetList.add(p);
+        }
+        target.children.remove(p.vassalId);
+        target.children.add(p.vassalId);
+        p.x = target.x;
+        p.y = target.y;
+        reorderDeckPieces(target);
+        if (map == targetMap && pieces != targetList) pieces = targetList;
+        return true;
+    }
+
+    private ContainerInfo findDeckAt(VmodModule.MapDef md, float wx, float wy, GPiece moving) {
+        if (md == null || module == null) return null;
+        ContainerInfo best = null;
+        float bestD = Float.MAX_VALUE;
+        for (ContainerInfo c : restoreContainers.values()) {
+            if (c == null || !c.deck || c.map == null) continue;
+            if (!canonicalMapName(c.map).equals(md.name)) continue;
+            VmodModule.DrawPileDef dp = deckConfigFor(c);
+            if (!deckAccessible(c, dp)) continue;
+            if (moving != null && !deckMayContain(dp, moving)) continue;
+            RectF r = deckRect(c, dp);
+            float margin = Math.max(14f, Math.min(r.width(), r.height()) * 0.18f);
+            r.inset(-margin, -margin);
+            if (!r.contains(wx, wy)) continue;
+            float d = Math.abs(wx - c.x) + Math.abs(wy - c.y);
+            if (d < bestD) {
+                bestD = d;
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    /** Merge a moved piece into the deck under it, or detach it from its previous deck. */
+    private void settleDeckAfterMove(GPiece p, VmodModule.MapDef md) {
+        if (p == null || md == null) return;
+        ContainerInfo target = findDeckAt(md, p.x, p.y, p);
+        if (target != null) {
+            addPieceToDeck(p, target);
+        } else {
+            removeFromDeck(p);
+        }
+    }
+
+    public boolean sendDeckToTarget(GPiece p) {
+        ContainerInfo c = deckContainer(p);
+        if (c == null || module == null || !c.deck) return false;
+        VmodModule.DrawPileDef dp = deckConfigFor(c);
+        if (dp == null || !dp.reshufflable
+            || dp.reshuffleTarget == null || dp.reshuffleTarget.trim().isEmpty()) {
+            return false;
+        }
+        if (!deckAccessible(c, dp)) {
+            addLog("[牌堆] 无权访问该牌堆");
+            return false;
+        }
+        if (c.children.isEmpty()) {
+            addLog("[牌堆] 牌堆是空的");
+            return false;
+        }
+        String targetName = formatValue(stripOuterBraces(dp.reshuffleTarget), p).trim();
+        ContainerInfo target = findDeckContainerByName(targetName);
+        if (target == null) {
+            ensureAllMapsLoadedForActions();
+            target = findDeckContainerByName(targetName);
+        }
+        if (target == null || target == c) {
+            addLog("[牌堆] 找不到目标牌堆「" + targetName + "」");
+            return false;
+        }
+        VmodModule.DrawPileDef targetDp = deckConfigFor(target);
+        if (!deckAccessible(target, targetDp)) {
+            addLog("[牌堆] 无权访问目标牌堆「" + targetName + "」");
+            return false;
+        }
+        VmodModule.MapDef tmd = target.map == null ? null : module.findMap(target.map);
+        if (tmd == null) return false;
+        String before = snapshotState();
+        List<String> order = new ArrayList<>(c.children);
+        List<String> moved = new ArrayList<>();
+        for (String id : order) {
+            GPiece card = onlineFindPieceById(id);
+            if (card == null) continue;
+            if (!deckMayContain(targetDp, card)) continue;
+            if (!addPieceToDeck(card, target)) continue;
+            moved.add(id);
+        }
+        c.children.clear();
+        for (String id : order) {
+            if (!moved.contains(id)) c.children.add(id);
+        }
+        reorderDeckPieces(c);
+        reorderDeckPieces(target);
+        invalidate();
+        commitUndo(before);
+        if (listener != null) listener.onSelectionChanged(selected);
+        if (moved.isEmpty()) {
+            addLog("[牌堆] 没有可送入「" + targetName + "」的牌");
+            return false;
+        }
+        addLog("[牌堆] 已将「" + (dp.name == null ? "" : dp.name) + "」的 " + moved.size()
+            + " 张牌送入「" + targetName + "」");
+        return true;
+    }
+
     private String findDeckContainerId(GPiece p) {
         if (p == null || p.vassalId == null || p.vassalId.isEmpty()) {
             return null;
@@ -11879,7 +12262,7 @@ public class BoardView extends View {
         if ("globalkey".equals(dc.type)) {
             String keyId = PieceDecoder.parseKeyId(dc.hotkey);
             if (keyId.isEmpty()) return false;
-            int limit = parseIntOr(formatText(dc.deckCount == null ? "-1" : dc.deckCount, p), -1);
+            int limit = parseIntOr(formatValue(dc.deckCount == null ? "-1" : dc.deckCount, p), -1);
             List<String> order = new ArrayList<>(c.children);
             java.util.Collections.reverse(order);
             String before = snapshotState();
@@ -11901,9 +12284,13 @@ public class BoardView extends View {
         }
         if ("send".equals(dc.type)) {
             String targetName = dc.variableDeck
-                ? formatText(stripOuterBraces(dc.deckExpression), p) : formatText(dc.targetDeck, p);
+                ? formatValue(stripOuterBraces(dc.deckExpression), p) : formatValue(dc.targetDeck, p);
             targetName = targetName == null ? "" : targetName.trim();
             ContainerInfo target = findDeckContainerByName(targetName);
+            if (target == null) {
+                ensureAllMapsLoadedForActions();
+                target = findDeckContainerByName(targetName);
+            }
             if (target == null || target == c) {
                 addLog("[牌堆] 找不到目标牌堆「" + targetName + "」");
                 return false;
@@ -11923,7 +12310,7 @@ public class BoardView extends View {
             }
             int limit = -1;
             if (dc.limitTotal) {
-                limit = parseIntOr(formatText(stripOuterBraces(dc.limitExpression), p), -1);
+                limit = parseIntOr(formatValue(stripOuterBraces(dc.limitExpression), p), -1);
             }
             List<String> selected = new ArrayList<>();
             for (String id : order) {
@@ -12291,6 +12678,7 @@ public class BoardView extends View {
 
     public int applyGlobalKeyOnMap(String keyId, String filterExpr, String mapName, String targetSpec) {
         if (module == null || keyId == null || keyId.isEmpty()) return 0;
+        ensureAllMapsLoadedForActions();
         String before = snapshotState();
         java.util.List<GPiece> all = new ArrayList<>();
         Set<GPiece> seen = new HashSet<>();
@@ -12332,6 +12720,7 @@ public class BoardView extends View {
         if (module == null || keyId == null || keyId.isEmpty()) {
             return 0;
         }
+        ensureAllMapsLoadedForActions();
         String before = recordUndo ? snapshotState() : null;
         java.util.List<GPiece> all = new ArrayList<GPiece>();
         Set<GPiece> seen = new HashSet<>();
