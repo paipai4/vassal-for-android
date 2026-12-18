@@ -225,7 +225,7 @@ public final class StartSetupScreen {
         ht.setPadding(dp(activity, 6), 0, 0, 0);
         header.addView(ht, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView hmod = new TextView(activity);
-        hmod.setText(module.name == null ? "" : module.name);
+        hmod.setText(module.displayName());
         hmod.setTextColor(VassalUi.TEXT_DARK);
         hmod.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         header.addView(hmod);
@@ -264,13 +264,13 @@ public final class StartSetupScreen {
         infoCol.setOrientation(LinearLayout.VERTICAL);
         TextView mTitle = new TextView(activity);
         String ver = module.version == null || module.version.isEmpty() ? "" : "  v" + module.version;
-        mTitle.setText((module.name == null ? "" : module.name) + ver);
+        mTitle.setText(module.displayName() + ver);
         mTitle.setTextColor(VassalUi.TEXT_DARK);
         mTitle.setTypeface(Typeface.DEFAULT_BOLD);
         mTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         infoCol.addView(mTitle);
         TextView mDesc = new TextView(activity);
-        mDesc.setText(module.description == null ? "" : module.description);
+        mDesc.setText(module.displayDescription());
         mDesc.setTextColor(0xFF444444);
         mDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         mDesc.setMaxLines(2);
@@ -323,7 +323,7 @@ public final class StartSetupScreen {
                 VassalUi.styleRadioButton(rb);
                 rb.setId(View.generateViewId());
                 rb.setTag(raw);
-                rb.setText(sideDisplayName(raw));
+                rb.setText(module.sideDisplayNames.containsKey(raw) ? module.displaySide(raw) : sideDisplayName(raw));
                 rb.setTextColor(VassalUi.TEXT_DARK);
                 rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                 rb.setPadding(dp(activity, 4), dp(activity, 4), dp(activity, 10), dp(activity, 4));
@@ -352,7 +352,7 @@ public final class StartSetupScreen {
             for (VmodModule.MapDef md : selectableBoards) {
                 if (selectableBoards.size() > 1 && md.name != null && !md.name.isEmpty()) {
                     TextView mapLabel = new TextView(activity);
-                    mapLabel.setText(md.name + (md.allowMultiple ? "（可多选）" : ""));
+                    mapLabel.setText(md.displayName() + (md.allowMultiple ? "（可多选）" : ""));
                     mapLabel.setTextColor(0xFF444444);
                     mapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                     mapLabel.setPadding(0, dp(activity, 4), 0, dp(activity, 1));
@@ -373,7 +373,7 @@ public final class StartSetupScreen {
                         CheckBox cb = new CheckBox(activity);
                         VassalUi.styleCheckBox(cb);
                         cb.setText(bd == null || bd.name == null || bd.name.isEmpty()
-                            ? ("棋盘 " + (i + 1)) : bd.name);
+                            ? ("棋盘 " + (i + 1)) : bd.displayName());
                         cb.setTextColor(VassalUi.TEXT_DARK);
                         cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                         cb.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
@@ -392,7 +392,7 @@ public final class StartSetupScreen {
                         VassalUi.styleRadioButton(rb);
                         rb.setId(View.generateViewId());
                         rb.setText(bd == null || bd.name == null || bd.name.isEmpty()
-                            ? ("棋盘 " + (i + 1)) : bd.name);
+                            ? ("棋盘 " + (i + 1)) : bd.displayName());
                         rb.setTextColor(VassalUi.TEXT_DARK);
                         rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                         rb.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
@@ -445,7 +445,7 @@ public final class StartSetupScreen {
                     continue;
                 }
                 boolean emptyFile = ps.file == null || ps.file.isEmpty();
-                String label = ps.name.trim() + (emptyFile ? "（初始空局）" : "");
+                String label = ps.displayName().trim() + (emptyFile ? "（初始空局）" : "");
                 addOption(activity, setupGroup, optionButtons, kinds, setups,
                     label, KIND_PREDEF, ps);
             }

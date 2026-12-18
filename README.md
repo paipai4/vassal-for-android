@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.8（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.8 底部操作条改为自适应多行 FlowLayout + 高度上限滚动，按钮更紧凑、文字单行省略，牌堆/棋子操作很多时自动分成多栏，不再单行横向滚动占满。）
+当前版本：0.1.9（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.9 接入 VASSAL 原版模块翻译体系 `VASSAL.i18n.Translation` / `Module_*.properties`，支持模块和 `.vmdx` 扩展的语言资源包，并附带 EAK 简体中文翻译扩展。）
 
 ## 当前已实现
 
@@ -702,3 +702,14 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
 - `mkBottomButton` 压缩规格：11sp、单行省略、最小高度 30dp、内边距 7/2dp、外边距 2/1dp、宽度上限 `min(270dp, 屏宽/2)`；选中对象名称标签同步压缩为 11sp 单行省略、最大 180dp/半屏。
 - `updateChatFabLayout` 按底部操作条实际测量高度动态抬高聊天悬浮按钮（最低按 36dp 估算，布局完成后再次校正）。
 - **实测**：EAK 选中 `EAKh-sovcards-P-09_Reinf3`（牌堆内牌）时操作条自动分 3 行：名称+抽牌(5)+Draw specific cards… / Face down+Play Card+Mask/Unmask+40th Army Reserves / Discard；点击 Discard 正常执行并刷新为新牌堆菜单（Send Cards…/Face down/Play Card/Mask…/40th Army Reserves/Discard），不再需要横向滑动查找按钮。
+
+### 0.1.9 接入 VASSAL 模块翻译 `VASSAL.i18n.Translation`（2026-12-18）
+- 新增引擎 `ModuleI18n`，按桌面 VASSAL 规则读取模块和 `.vmdx` 扩展中的 `<VASSAL.i18n.Language><VASSAL.i18n.Translation locale="语言,国家"/></VASSAL.i18n.Language>`，从模块/扩展 zip 加载 `Module.properties`、`Module_<lang>.properties`、`Module_<lang>_<COUNTRY>.properties` 并依次合并（国家包覆盖语言包覆盖默认包，扩展覆盖基础模块）；`.properties` 同时支持 Java `\uXXXX` 转义和 UTF-8 原文。
+- Locale 选择：优先匹配设备语言（如 `zh_CN` 选中 `zh,CN`/`zh,` 资源包）；设备语言没有对应翻译时，中文界面会回退到可用的中文翻译包；没有匹配翻译时保持模块原始文字。
+- 属性翻译：按 VASSAL 的完整组件 i18n 前缀（如 `Map.Main Map.buttonName`、`Map.Main Map..DrawPile.Soviet Draw Pile.shuffleCommand`、`ChartWindow...`、`GlobalKeyCommand...`、`PredefinedSetup...`）在解析前替换按钮/提示/牌堆消息/报表格式/窗口文字等显示属性；`name`/`mapName`/`entryName`/`reshuffleTarget` 等标识符保持原文，另外为地图、棋盘、牌堆、牌堆命令、工具栏按钮、图表窗口、预置开局和玩家阵营提供 `localizedName`/`displayName()`，仅在界面显示译名，不破坏脚本属性、牌堆匹配和联机同步。
+- 棋子显示：`GPiece.getActions()` 对全部 trait 菜单/子菜单按 VASSAL `Piece.<原文>` 规则翻译（含 MultiLocationCommand 子项和自动生成的层切换按钮），并新增 `getDisplayName()` 用于底部操作条、抽牌日志和棋子面板显示；模块标题、说明、开始设置页、关于对话框、游戏状态窗口和工具栏按钮均改用翻译后的显示名。
+- **EAK 中文翻译扩展**：生成 `Enemy_Action_Kharkov_zh_CN.vmdx`（`VASSAL.i18n.Translation locale="zh,CN"` + `Module_zh_CN.properties`，276 条键），覆盖模块标题/说明、阵营（苏军/德军/裁判/单人）、预置剧本、地图/手牌窗口按钮、牌堆名称与 12 个牌堆的 `Shuffle/Face up/Face down/Draw multiple/Draw specific/Save/Load` 及重洗命令、28 个掷骰/地图工具/图表窗口文字、以及 `Play Card`/`Mask/Unmask`/`Discard`/`Activate ALL Reserve Units in Formation...`/`Activate ALL Units in Formation...` 等 68+ 条棋子菜单和卡牌标签。扩展可放在应用私有 `files/extensions`（首页「＋ 导入 .vmdx 模块扩展」导入），也兼容桌面 VASSAL 的扩展目录；文件交付副本位于 `E:\dsh\tmp_count\outputs\Enemy_Action_Kharkov_zh_CN.vmdx`。
+- **实测**：
+  - JVM：Agordat 1893（法语 `Module_fr_FR.properties`）验证 `fr_FR` 翻译生效（`Map.Destroyed Units.buttonName=Unités détruites`、`PlayerRoster.buttonText=Abandon`、阵营 `Italian=Italiens`、`Piece.Place Move=Mouvement`）；EAK + 中文扩展在 `en_US` 默认 Locale 下回退中文，模块名、阵营、剧本、地图按钮、全部牌堆消息/名称、工具栏按钮、图表窗口与 68 条动作菜单均解析为中文；全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（仍仅 `_partial` 损坏 zip）。
+  - 模拟器（debug）：安装 EAK v1.32 + 中文 `.vmdx` 后开始设置显示「Enemy Action: 哈尔科夫（双人版）」、苏军/德军/裁判单人、剧本 15.1–15.3 中文；进入 New Game 后顶栏与窗口按钮为「显示/隐藏算子」「掷骰」「战斗算子」「苏军指挥卡展示区」「德军指挥卡展示区」「苏军手牌」；命令卡展示区窗口标题/牌堆盖板显示中文（「苏军可用补充卡牌堆 × 11」「苏军抽牌堆 × 5」）；选中 `EAKh-sovcards-P-09_Reinf3` 操作条显示「抽牌(5)」「抽特定牌…」「翻面」「打出卡牌」「遮挡/揭示」「第40集团军预备队」「弃牌」；点击「弃牌」后卡牌进入苏军补充卡弃牌堆并刷新出「抽牌(1)」「将卡牌送回可用补充卡牌堆」；点击重洗后 12 张牌回到可用补充卡牌堆，日志使用中文牌堆名。
+  - 残余：翻译键遵循 VASSAL 3.x 的组件前缀与 `Piece.<原文>` 约定；极少数自定义 Java trait 在普通 VASSAL 中不参与翻译机制的文本仍按原样显示；官方库全量 3641 模块未逐一实机回归；本轮仍仅本地 227 模块 JVM 回归 + Agordat/EAK 翻译实测。

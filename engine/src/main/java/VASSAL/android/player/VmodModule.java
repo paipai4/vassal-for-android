@@ -59,6 +59,11 @@ public class VmodModule {
 
     public static class BoardDef {
         public String name = "";
+        /** Translated display name (VASSAL localizedConfigureName); name stays the internal id. */
+        public String localizedName = "";
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
         public String image = "";
         public boolean reversible;
         /** Reversed orientation from BoardPicker setup (/rev) or board state. */
@@ -346,6 +351,11 @@ public class VmodModule {
 
     public static class MapDef {
         public String name = "";
+        /** Translated display name (VASSAL localizedConfigureName); name stays the internal id. */
+        public String localizedName = "";
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
         public String fileName = "";
         public int backgroundColor = 0xFFFFFFFF;
         public String buttonName = "";
@@ -450,7 +460,12 @@ public class VmodModule {
     public static class DeckCommandDef {
         public String type = "globalkey"; // globalkey | send | sort
         public String name = "";
+        public String localizedName = "";
         public String description = "";
+        public String displayName() {
+            if (menuText != null && !menuText.isEmpty()) return menuText;
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
         public String hotkey = "";
         public String reportFormat = "";
         // DeckGlobalKeyCommand
@@ -478,6 +493,11 @@ public class VmodModule {
 
     public static class DrawPileDef {
         public String name = "";
+        /** Translated display name (VASSAL localizedDeckName); name stays the internal id. */
+        public String localizedName = "";
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
         public String mapName = "";
         public String owningBoard = "";
         public float x;
@@ -670,8 +690,12 @@ public class VmodModule {
 
     public static class ChartDef {
         public String chartName = "";
+        public String localizedName = "";
         public String fileName = "";
         public boolean html;
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? chartName : localizedName;
+        }
     }
 
     public static class WindowItem {
@@ -685,21 +709,33 @@ public class VmodModule {
     public static class ModuleWindowDef {
         public String type = "";
         public String name = "";
+        public String localizedName = "";
         public String text = "";
         public String tooltip = "";
         public String icon = "";
         public final List<WindowItem> items = new ArrayList<>();
         public final List<ChartDef> charts = new ArrayList<>();
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
+        public String displayText() {
+            if (text != null && !text.isEmpty()) return text;
+            return displayName();
+        }
     }
 
     public static class PredefinedSetupDef {
         public String name = "";
+        public String localizedName = "";
         public String file = "";
         public boolean useFile;
         public boolean isMenu;
         public String description = "";
         public PredefinedSetupDef parent;
         public final List<PredefinedSetupDef> children = new ArrayList<>();
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
     }
     private PredefinedSetupDef currentSetupMenu;
 
@@ -735,6 +771,10 @@ public class VmodModule {
     public static class ToolbarDef {
         public String type = "";
         public String name = "";
+        public String localizedName = "";
+        public String displayName() {
+            return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+        }
         /** Owning map name for map-scoped toolbar items; empty for module-level tools. */
         public String mapName = "";
         public String text = "";
@@ -834,8 +874,25 @@ public class VmodModule {
 
     public File file;
     public String name = "";
+    public String localizedName = "";
     public String version = "";
     public String description = "";
+    public String localizedDescription = "";
+    public String displayName() {
+        return localizedName == null || localizedName.isEmpty() ? name : localizedName;
+    }
+    public String displayDescription() {
+        return localizedDescription == null || localizedDescription.isEmpty() ? description : localizedDescription;
+    }
+    /** Active module translation layer (VASSAL.i18n.Translation / Module_*.properties). */
+    public ModuleI18n i18n = ModuleI18n.empty();
+    /** Translated display names for player sides, keyed by the original side id. */
+    public final java.util.LinkedHashMap<String, String> sideDisplayNames = new java.util.LinkedHashMap<>();
+    public String displaySide(String side) {
+        if (side == null) return "";
+        String v = sideDisplayNames.get(side);
+        return v == null || v.isEmpty() ? side : v;
+    }
     public final List<MapDef> maps = new ArrayList<>();
     public final List<PalettePiece> palette = new ArrayList<>();
     /** Non-fatal load warnings for unsupported/custom components; the game still starts. */
@@ -1120,13 +1177,11 @@ public class VmodModule {
         m.name = workRoot.getAttribute("name");
         m.version = workRoot.getAttribute("version");
         m.description = workRoot.getAttribute("description");
-        try { m.terrain.parseDefinitions(workRoot); } catch (Throwable t) {
-            if (m.loadWarnings.size() < 80) m.loadWarnings.add("terrain: " + t);
-        }
-        m.walk(workRoot, null, "");
-        try { m.collectGlobalProps(workRoot); } catch (Throwable t) {
-            if (m.loadWarnings.size() < 80) m.loadWarnings.add("globalProps: " + t);
-        }
+
+        // Open applicable extensions and parse their buildFiles first: VASSAL collects
+        // Language/Translation declarations and Module_*.properties from both the module
+        // and its extensions before components are built/localized.
+        List<Element> extensionRoots = new ArrayList<>();
         if (extensionFiles != null) {
             for (File ef : extensionFiles) {
                 if (ef == null || !ef.isFile()) continue;
@@ -1152,16 +1207,43 @@ public class VmodModule {
                     if (ebe != null) {
                         try (InputStream in = ez.getInputStream(ebe)) {
                             Document edoc = b.parse(in);
-                            Element eroot = edoc.getDocumentElement();
-                            m.mountExtensionRoot(workRoot, eroot);
-                            m.collectGlobalProps(eroot);
-                            m.terrain.parseDefinitions(eroot);
+                            extensionRoots.add(edoc.getDocumentElement());
                         }
                     }
                 } catch (Throwable ignored) {
                 }
             }
         }
+        try {
+            m.i18n = ModuleI18n.build(m.zip, m.extensionZips, workRoot, extensionRoots);
+        } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("i18n: " + t);
+        }
+        if (!m.i18n.isActive()) {
+            m.localizedName = m.name;
+            m.localizedDescription = m.description;
+        } else {
+            m.localizedName = m.i18n.get("name", m.name);
+            m.localizedDescription = m.i18n.get("description", m.description);
+            // Translate display-only XML attributes before the parser reads them.
+            m.i18n.localizeSubtree(workRoot);
+        }
+        try { m.terrain.parseDefinitions(workRoot); } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("terrain: " + t);
+        }
+        m.walk(workRoot, null, "");
+        try { m.collectGlobalProps(workRoot); } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("globalProps: " + t);
+        }
+        for (Element eroot : extensionRoots) {
+            try {
+                m.mountExtensionRoot(workRoot, eroot);
+                m.collectGlobalProps(eroot);
+                m.terrain.parseDefinitions(eroot);
+            } catch (Throwable ignored) {
+            }
+        }
+        m.applySideTranslations();
         try { m.ocs.configureFromModule(); } catch (Throwable t) {
             if (m.loadWarnings.size() < 80) m.loadWarnings.add("ocs configure: " + t);
         }
@@ -1238,6 +1320,26 @@ public class VmodModule {
     }
 
     /**
+     * VASSAL's PlayerRoster translation supplies the localized side list as one
+     * comma-delimited attribute (PlayerRoster.sides). Keep the original side ids
+     * for game logic/preferences and expose the translated labels separately.
+     */
+    private void applySideTranslations() {
+        sideDisplayNames.clear();
+        if (!i18n.isActive() || sides.isEmpty()) return;
+        String tr = i18n.get("PlayerRoster.sides", null);
+        if (tr == null || tr.isEmpty()) return;
+        List<String> translated = Seq.split(tr, ',');
+        if (translated == null || translated.size() != sides.size()) return;
+        for (int i = 0; i < sides.size(); i++) {
+            String disp = translated.get(i);
+            if (disp != null && !disp.isEmpty()) {
+                sideDisplayNames.put(sides.get(i), disp);
+            }
+        }
+    }
+
+    /**
      * Resolve BoardPicker slot setup entries into the active board list. VASSAL only places boards
      * selected by the default setup (or chosen by the player); declaring multiple scenario/variant
      * boards in a BoardPicker must not stitch every possible board onto the map.
@@ -1289,6 +1391,7 @@ public class VmodModule {
         BoardDef bd = new BoardDef();
         if (src == null) return bd;
         bd.name = src.name;
+        bd.localizedName = src.localizedName;
         bd.image = src.image;
         bd.reversible = src.reversible;
         bd.reversed = src.reversed;
@@ -1363,12 +1466,16 @@ public class VmodModule {
     // ------------------------------------------------------------------
 
     private void mountExtensionRoot(Element workRoot, Element eroot) {
+        String rootTag = local(eroot);
+        if ("Language".equals(rootTag) || "Translation".equals(rootTag)) return;
         List<Element> kids = children(eroot);
         if (kids.isEmpty()) {
             // A bare ExtensionElement / component root.
-            mountExtensionNode(workRoot, eroot);
+            if (!"ModuleExtension".equals(rootTag)) mountExtensionNode(workRoot, eroot);
         } else {
             for (Element ec : kids) {
+                String t = local(ec);
+                if ("Language".equals(t) || "Translation".equals(t)) continue;
                 mountExtensionNode(workRoot, ec);
             }
         }
@@ -1389,11 +1496,18 @@ public class VmodModule {
         Element target = targetPath == null || targetPath.isEmpty()
             ? workRoot : resolveComponentPath(workRoot, targetPath);
         if (target == null) return;
+        Element mounted;
         try {
-            target.appendChild(actual.cloneNode(true));
+            mounted = (Element) actual.cloneNode(true);
+            target.appendChild(mounted);
         } catch (Throwable ignored) {
+            return;
         }
-        applyMountedComponent(target, actual);
+        if (i18n.isActive()) {
+            try { i18n.localizeSubtree(mounted); } catch (Throwable ignored) {
+            }
+        }
+        applyMountedComponent(target, mounted);
     }
 
     private void applyMountedComponent(Element target, Element actual) {
@@ -1410,6 +1524,7 @@ public class VmodModule {
                 if (isBoardTag(tag)) {
                     BoardDef bd = new BoardDef();
                     bd.name = actual.getAttribute("name");
+                    bd.localizedName = i18n.localizedConfigureName(actual, "name", bd.name);
                     bd.image = actual.getAttribute("image");
                     bd.reversible = "true".equals(actual.getAttribute("reversible"));
                     bd.width = parseIntAttr(attrStr(actual, "width", "0"), 0);
@@ -1712,13 +1827,19 @@ public class VmodModule {
                 cd.chartName = c.getAttribute("chartName");
                 cd.fileName = c.getAttribute("fileName");
                 if (cd.chartName.isEmpty()) cd.chartName = c.getAttribute("name");
+                String rawChart = cd.chartName;
+                cd.localizedName = i18n.localizedWidgetLabel(c, rawChart);
                 if (cd.fileName.isEmpty() && cd.html) cd.fileName = c.getAttribute("file");
                 if (!cd.fileName.isEmpty()) {
-                    if (cd.chartName.isEmpty()) cd.chartName = cd.fileName;
+                    if (cd.chartName.isEmpty()) {
+                        cd.chartName = cd.fileName;
+                        cd.localizedName = cd.fileName;
+                    }
                     WindowItem it = new WindowItem();
                     it.kind = cd.html ? "html" : "chart";
                     it.chart = cd;
-                    it.label = prefix.isEmpty() ? cd.chartName : prefix + " · " + cd.chartName;
+                    String clbl = cd.displayName();
+                    it.label = prefix.isEmpty() ? clbl : prefix + " · " + clbl;
                     w.items.add(it);
                     w.charts.add(cd);
                 }
@@ -1728,7 +1849,8 @@ public class VmodModule {
                     WindowItem it = new WindowItem();
                     it.kind = "map";
                     it.mapName = mapName;
-                    String lbl = widgetLabel(c);
+                    String rawLbl = widgetLabel(c);
+                    String lbl = i18n.localizedWidgetLabel(c, rawLbl);
                     if (lbl.isEmpty()) lbl = mapName;
                     it.label = prefix.isEmpty() ? lbl : prefix + " · " + lbl;
                     w.items.add(it);
@@ -1736,9 +1858,11 @@ public class VmodModule {
             } else if ("WidgetMap".equals(t)) {
                 // Handled by its enclosing MapWidget, parsed as a MapDef separately by walk().
             } else {
-                String lbl = widgetLabel(c);
+                String rawLbl = widgetLabel(c);
+                String lbl = i18n.localizedWidgetLabel(c, rawLbl);
                 String next = prefix;
-                boolean windowName = lbl.isEmpty() || lbl.equals(w.name) || lbl.equals(w.text);
+                boolean windowName = rawLbl.isEmpty() || rawLbl.equals(w.name) || rawLbl.equals(w.text)
+                    || lbl.isEmpty() || lbl.equals(w.name) || lbl.equals(w.text);
                 if (!lbl.isEmpty() && !windowName) {
                     next = prefix.isEmpty() ? lbl : prefix + " · " + lbl;
                 }
@@ -2176,6 +2300,7 @@ public class VmodModule {
             ToolbarDef td = new ToolbarDef();
             td.type = tag;
             td.name = e.getAttribute("name");
+            td.localizedName = i18n.localizedConfigureName(e, "name", td.name);
             td.mapName = currentMap == null || currentMap.name == null ? "" : currentMap.name;
             if ("ToolbarMenu".equals(tag) || "MultiActionButton".equals(tag)) {
                 // ToolbarMenu/MultiActionButton use the legacy "text" attribute; an
@@ -2276,6 +2401,7 @@ public class VmodModule {
             ModuleWindowDef w = new ModuleWindowDef();
             w.type = tag;
             w.name = e.getAttribute("name");
+            w.localizedName = i18n.localizedConfigureName(e, "name", w.name);
             w.text = e.hasAttribute("text") ? e.getAttribute("text") : e.getAttribute("buttonText");
             w.tooltip = e.getAttribute("tooltip");
             w.icon = e.hasAttribute("icon") ? e.getAttribute("icon") : "";
@@ -2291,6 +2417,7 @@ public class VmodModule {
             ModuleWindowDef w = new ModuleWindowDef();
             w.type = tag;
             w.name = e.getAttribute("name");
+            w.localizedName = i18n.localizedConfigureName(e, "name", w.name);
             if (e.hasAttribute("buttonText")) {
                 w.text = e.getAttribute("buttonText");
             } else if (e.hasAttribute("text")) {
@@ -2335,6 +2462,7 @@ public class VmodModule {
         if ("DrawPile".equals(tag)) {
             DrawPileDef dp = new DrawPileDef();
             dp.name = e.getAttribute("name");
+            dp.localizedName = i18n.localizedConfigureName(e, "name", dp.name);
             dp.owningBoard = e.getAttribute("owningBoard");
             dp.x = (float) attrDouble(e, "x", 0);
             dp.y = (float) attrDouble(e, "y", 0);
@@ -2369,6 +2497,7 @@ public class VmodModule {
         if ("PredefinedSetup".equals(tag)) {
             PredefinedSetupDef ps = new PredefinedSetupDef();
             ps.name = e.getAttribute("name");
+            ps.localizedName = i18n.localizedConfigureName(e, "name", ps.name);
             ps.file = e.getAttribute("file");
             ps.useFile = "true".equals(e.getAttribute("useFile"));
             ps.isMenu = "true".equals(e.getAttribute("isMenu"));
@@ -2413,6 +2542,7 @@ public class VmodModule {
             if (md.name.isEmpty()) {
                 md.name = e.getAttribute("name");
             }
+            md.localizedName = i18n.localizedConfigureName(e, "mapName", md.name);
             md.buttonName = e.hasAttribute("buttonName") ? e.getAttribute("buttonName") : "Map";
             md.buttonTooltip = attrStr(e, "tooltip", "");
             md.buttonIcon = e.hasAttribute("icon") ? e.getAttribute("icon") : "/images/map.gif";
@@ -2537,6 +2667,7 @@ public class VmodModule {
                     if (isBoardTag(local(b))) {
                         BoardDef bd = new BoardDef();
                         bd.name = b.getAttribute("name");
+                        bd.localizedName = i18n.localizedConfigureName(b, "name", bd.name);
                         bd.image = b.getAttribute("image");
                         bd.reversible = "true".equals(b.getAttribute("reversible"));
                         bd.width = parseIntAttr(attrStr(b, "width", "0"), 0);
@@ -3017,6 +3148,9 @@ public class VmodModule {
                 DeckCommandDef d = new DeckCommandDef();
                 d.type = "globalkey";
                 d.name = attrStr(c, "name", "");
+                d.localizedName = i18n.localizedConfigureName(c, "name", d.name);
+                String mt = attrStr(c, "menuText", "");
+                d.menuText = mt.isEmpty() ? d.localizedName : mt;
                 d.hotkey = attrStr(c, "hotkey", "");
                 d.filter = attrStr(c, "filter", "");
                 d.deckCount = attrStr(c, "deckCount", "-1");
@@ -3030,7 +3164,9 @@ public class VmodModule {
                 DeckCommandDef d = new DeckCommandDef();
                 d.type = "send";
                 d.name = attrStr(c, "name", "");
-                d.menuText = attrStr(c, "menuText", d.name);
+                d.localizedName = i18n.localizedConfigureName(c, "name", d.name);
+                String mt = attrStr(c, "menuText", "");
+                d.menuText = mt.isEmpty() ? d.localizedName : mt;
                 d.description = attrStr(c, "description", "");
                 d.hotkey = attrStr(c, "hotkey", "");
                 d.reportFormat = attrStr(c, "reportFormat", "");
@@ -3050,7 +3186,9 @@ public class VmodModule {
                 DeckCommandDef d = new DeckCommandDef();
                 d.type = "sort";
                 d.name = attrStr(c, "name", "");
-                d.menuText = attrStr(c, "menuText", d.name);
+                d.localizedName = i18n.localizedConfigureName(c, "name", d.name);
+                String mt = attrStr(c, "menuText", "");
+                d.menuText = mt.isEmpty() ? d.localizedName : mt;
                 d.description = attrStr(c, "description", "");
                 d.hotkey = attrStr(c, "hotkey", "");
                 d.reportFormat = attrStr(c, "reportFormat", "");

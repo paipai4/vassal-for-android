@@ -2468,13 +2468,15 @@ public class GameActivity extends Activity implements BoardView.Listener {
                         boardView.refreshBoardLayout();
                     }
                     dismissStartSetup();
+                    String sideLabel = side.isEmpty() ? "" : (module.sideDisplayNames.containsKey(side)
+                        ? module.displaySide(side) : StartSetupScreen.sideDisplayName(side));
                     String info = "[系统] 开始游戏：" + label + " · 玩家 " + playerName
-                        + (side.isEmpty() ? "" : " · 阵营 " + StartSetupScreen.sideDisplayName(side));
+                        + (side.isEmpty() ? "" : " · 阵营 " + sideLabel);
                     if (kind == StartSetupScreen.KIND_CONTINUE) {
                         refreshChat();
                         if (boardView != null) {
                             boardView.addMessage("[系统] 继续上次进度 · 玩家 " + playerName
-                                + (side.isEmpty() ? "" : " · 阵营 " + StartSetupScreen.sideDisplayName(side)));
+                                + (side.isEmpty() ? "" : " · 阵营 " + sideLabel));
                         }
                         return;
                     }
@@ -2652,15 +2654,15 @@ public class GameActivity extends Activity implements BoardView.Listener {
             VmodModule.PredefinedSetupDef ps = list.get(i);
             boolean submenu = ps.isMenu || !ps.children.isEmpty();
             if (submenu) {
-                names[i] = "▶ " + ps.name;
+                names[i] = "▶ " + ps.displayName();
             } else {
-                names[i] = ps.name + ((ps.file == null || ps.file.isEmpty()) ? "（初始空局）" : "");
+                names[i] = ps.displayName() + ((ps.file == null || ps.file.isEmpty()) ? "（初始空局）" : "");
             }
         }
         new VassalDialog.Builder(this).setTitle(title).setItems(names, (d, which) -> {
             VmodModule.PredefinedSetupDef ps = list.get(which);
             if (ps.isMenu || !ps.children.isEmpty()) {
-                showPredefinedMenu(ps.children, ps.name);
+                showPredefinedMenu(ps.children, ps.displayName());
             } else {
                 launchPredefinedSetup(ps);
             }
@@ -2672,8 +2674,8 @@ public class GameActivity extends Activity implements BoardView.Listener {
         if (ps.file == null || ps.file.isEmpty()) {
             boardView.resetAll();
             refreshChat();
-            toast("已重置为：" + ps.name);
-            if (boardView != null) boardView.addMessage("[系统] 开始预置开局：" + ps.name + "（空局）");
+            toast("已重置为：" + ps.displayName());
+            if (boardView != null) boardView.addMessage("[系统] 开始预置开局：" + ps.displayName() + "（空局）");
         } else if (!ps.useFile) {
             toast("该预置开局未启用文件：" + ps.file);
         } else {
@@ -2687,13 +2689,13 @@ public class GameActivity extends Activity implements BoardView.Listener {
                 byte[] data = module.readBytes(ps.file);
                 if (data == null) {
                     Log.w(TAG, "predefined setup file missing: " + ps.file);
-                    fallbackToDefaultSetup(ps.name, "找不到预置文件：" + ps.file);
+                    fallbackToDefaultSetup(ps.displayName(), "找不到预置文件：" + ps.file);
                     return;
                 }
                 final VsavLoader.Result res = VsavLoader.load(module, data);
                 ui.post(() -> {
                     try {
-                        if (res.loaded && boardView.loadExternalGame(res.piecesByMap, res.containers, res.turnStates, res.clockCommands, ps.name) > 0) {
+                        if (res.loaded && boardView.loadExternalGame(res.piecesByMap, res.containers, res.turnStates, res.clockCommands, ps.displayName()) > 0) {
                             boardView.runStartupCommands();
                             if (res.skipped > 0) {
                                 boardView.addLog("[系统] 预置开局中 " + res.skipped + " 个自定义/异常棋子已跳过，游戏可继续");
@@ -2701,16 +2703,16 @@ public class GameActivity extends Activity implements BoardView.Listener {
                             refreshChat();
                         } else {
                             Log.w(TAG, "predefined setup failed: " + res.error);
-                            fallbackToDefaultSetup(ps.name, res.error);
+                            fallbackToDefaultSetup(ps.displayName(), res.error);
                         }
                     } catch (Throwable t) {
                         Log.e(TAG, "apply predefined setup failed", t);
-                        fallbackToDefaultSetup(ps.name, String.valueOf(t));
+                        fallbackToDefaultSetup(ps.displayName(), String.valueOf(t));
                     }
                 });
             } catch (Throwable t) {
                 Log.e(TAG, "read predefined setup failed", t);
-                fallbackToDefaultSetup(ps.name, String.valueOf(t));
+                fallbackToDefaultSetup(ps.displayName(), String.valueOf(t));
             }
         }, "vassal-load-predef").start();
     }
@@ -3312,16 +3314,16 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         char nl = 10;
         StringBuilder sb = new StringBuilder();
-        sb.append("模块：").append(module.name == null ? "" : module.name)
+        sb.append("模块：").append(module.displayName())
             .append("  v").append(module.version == null ? "" : module.version).append(nl);
-        if (module.description != null && !module.description.isEmpty()) {
-            sb.append("说明：").append(module.description).append(nl);
+        if (!module.displayDescription().isEmpty()) {
+            sb.append("说明：").append(module.displayDescription()).append(nl);
         }
         sb.append("地图：").append(module.maps.size()).append("  棋子总数：")
             .append(boardView.allPiecesCount()).append("  容器：")
             .append(boardView.containerCount()).append(nl);
         for (VmodModule.MapDef md : module.maps) {
-            sb.append("· ").append(md.name).append("：").append(boardView.pieceCountForMap(md))
+            sb.append("· ").append(md.displayName()).append("：").append(boardView.pieceCountForMap(md))
                 .append(" 枚").append(md.privateMap ? "（私有）" : "").append(nl);
         }
         sb.append(nl).append("全局属性：").append(nl);
@@ -3624,8 +3626,12 @@ public class GameActivity extends Activity implements BoardView.Listener {
         box.addView(nameEdit, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView sideLabel = new TextView(this);
-        String sidesText = module.sides != null && !module.sides.isEmpty()
-            ? "（当前模块阵营：" + TextUtils.join(" / ", module.sides) + "）" : "";
+        String sidesText = "";
+        if (module.sides != null && !module.sides.isEmpty()) {
+            List<String> sideLabels = new ArrayList<>();
+            for (String s : module.sides) sideLabels.add(module.displaySide(s));
+            sidesText = "（当前模块阵营：" + TextUtils.join(" / ", sideLabels) + "）";
+        }
         sideLabel.setText("当前阵营 " + sidesText);
         sideLabel.setTextColor(VassalUi.TEXT_MUTED);
         sideLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
@@ -4514,12 +4520,12 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         char nl = 10;
         StringBuilder sb = new StringBuilder();
-        sb.append("VASSAL for Android 0.1.4").append(nl);
+        sb.append("VASSAL for Android 0.1.9").append(nl);
         if (module != null) {
-            sb.append("模块：").append(module.name).append(nl);
+            sb.append("模块：").append(module.displayName()).append(nl);
             sb.append("版本：").append(module.version).append(nl);
-            if (module.description != null && !module.description.isEmpty()) {
-                sb.append(module.description).append(nl);
+            if (!module.displayDescription().isEmpty()) {
+                sb.append(module.displayDescription()).append(nl);
             }
             sb.append("地图：").append(module.maps.size()).append("  棋子模板：").append(module.palette.size());
         }
@@ -4841,7 +4847,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         edit.setTextColor(VassalUi.TEXT_DARK);
         edit.setBackground(VassalUi.textAreaBg());
         edit.setPadding(dp(8), dp(6), dp(8), dp(6));
-        String title = wd.name == null || wd.name.isEmpty() ? "备注" : wd.name;
+        String title = wd.name == null || wd.name.isEmpty() ? "备注" : wd.displayName();
         new VassalDialog.Builder(this)
             .setTitle(title)
             .setView(edit)
@@ -5384,12 +5390,17 @@ public class GameActivity extends Activity implements BoardView.Listener {
 
     private void onModuleLoaded(VmodModule m) {
         module = m;
-        String title = m.name == null || m.name.isEmpty() ? m.file.getName() : m.name;
+        String title = m.name == null || m.name.isEmpty() ? m.file.getName() : m.displayName();
         if (m.version != null && !m.version.isEmpty()) {
             title = title + "  v" + m.version;
         }
         titleView.setText(title);
         Log.i(TAG, "loaded module=" + m.name + " maps=" + m.maps.size() + " palette=" + m.palette.size() + " toolbar=" + m.toolbar.size());
+        if (m.i18n.isActive()) {
+            Log.i(TAG, "module translation=" + m.i18n.localeTag() + " bundles=" + m.i18n.loadedBundles());
+            boardView.addLog("[系统] 已加载模块翻译：" + m.i18n.localeTag()
+                + (m.i18n.loadedBundles().isEmpty() ? "" : "（" + TextUtils.join("，", m.i18n.loadedBundles()) + "）"));
+        }
         if (!m.modulePlugins.isEmpty() || !m.pluginClassArchives.isEmpty()) {
             Log.i(TAG, "plugin components=" + m.modulePlugins + " classArchives=" + m.pluginClassArchives);
             boardView.addLog("[系统] 已识别模块插件/扩展：XML 与资源组件已并入；Android 原生层不执行 JVM .class 字节码"
@@ -5571,7 +5582,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                 boardView.toggleMapWindow(md);
             });
             String mapDesc = md.buttonTooltip == null ? "" : md.buttonTooltip;
-            if (mapDesc.isEmpty()) mapDesc = md.buttonName == null || md.buttonName.isEmpty() ? md.name : md.buttonName;
+            if (mapDesc.isEmpty()) mapDesc = md.buttonName == null || md.buttonName.isEmpty() ? md.displayName() : md.buttonName;
             applyToolbarIcon(b, mapIcon, label, mapDesc);
             if (md.privateMap) {
                 privateMapButtons.add(b);
@@ -5714,7 +5725,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
             String label = wd.text == null ? "" : wd.text;
             Drawable wdIcon = toolbarIcon(wd.icon);
             if (label.isEmpty() && wdIcon == null) {
-                label = wd.name == null ? "" : wd.name;
+                label = wd.displayName();
             }
             if (label.isEmpty() && wdIcon == null) {
                 continue;
@@ -5727,7 +5738,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                         showModuleWindow(wd);
                     }
                 });
-            applyToolbarIcon(b, wdIcon, label, wd.tooltip == null || wd.tooltip.isEmpty() ? wd.name : wd.tooltip);
+            applyToolbarIcon(b, wdIcon, label, wd.tooltip == null || wd.tooltip.isEmpty() ? wd.displayName() : wd.tooltip);
             toolbarRow.addView(b, moduleInsertIndex++);
             added++;
         }
@@ -5759,7 +5770,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
     private String toolbarDescription(VmodModule.ToolbarDef td) {
         if (td == null) return "";
         if (td.tooltip != null && !td.tooltip.isEmpty()) return td.tooltip;
-        if (td.name != null && !td.name.isEmpty()) return td.name;
+        if (td.displayName() != null && !td.displayName().isEmpty()) return td.displayName();
         if (td.description != null && !td.description.isEmpty()) return td.description;
         return "";
     }
@@ -6264,10 +6275,10 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         String[] labels = new String[refs.size()];
         for (int i = 0; i < refs.size(); i++) {
-            labels[i] = refs.get(i).text.isEmpty() ? refs.get(i).name : refs.get(i).text;
+            labels[i] = refs.get(i).text.isEmpty() ? refs.get(i).displayName() : refs.get(i).text;
         }
         new VassalDialog.Builder(this)
-            .setTitle(menu.text.isEmpty() ? menu.name : menu.text)
+            .setTitle(menu.text.isEmpty() ? menu.displayName() : menu.text)
             .setItems(labels, (d, which) -> performToolbarAction(refs.get(which)))
             .setNegativeButton("取消", null)
             .show();
@@ -6323,7 +6334,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         boolean paletteOpen = palettePanel != null && palettePanel.getVisibility() == View.VISIBLE;
         setActionBarVisible(!paletteOpen);
         if (actionScroll != null) actionScroll.scrollTo(0, 0);
-        String pn = p != null ? p.getName() : boardView.getSelectedDeckDisplayName();
+        String pn = p != null ? p.getDisplayName() : boardView.getSelectedDeckDisplayName();
         if (pn != null && !pn.isEmpty()) {
             TextView label = new TextView(this);
             label.setText(pn);
@@ -6397,7 +6408,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                 }
                 for (final VmodModule.DeckCommandDef dc : boardView.getDeckCommands(p)) {
                     if (dc == null) continue;
-                    String label = dc.menuText != null && !dc.menuText.isEmpty() ? dc.menuText : dc.name;
+                    String label = dc.displayName();
                     if (label == null || label.isEmpty()) label = "牌堆命令";
                     actionBar.addView(mkBottomButton(label, v -> {
                         if (boardView.executeDeckCommand(p, dc)) refreshChat();
@@ -7105,7 +7116,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         } else if (count == 0) {
             toast("没有符合条件的棋子");
         } else {
-            boardView.addMessage("[系统] 全局命令「" + def.name + "」作用于 " + count + " 枚棋子");
+            boardView.addMessage("[系统] 全局命令「" + def.displayName() + "」作用于 " + count + " 枚棋子");
         }
     }
 
@@ -7173,7 +7184,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         wrap.addView(wv, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(420)));
         new VassalDialog.Builder(this)
-            .setTitle(cd.chartName == null || cd.chartName.isEmpty() ? cd.fileName : cd.chartName)
+            .setTitle(cd.chartName == null || cd.chartName.isEmpty() ? cd.fileName : cd.displayName())
             .setView(wrap)
             .setNegativeButton("关闭", null)
             .show();
@@ -7304,6 +7315,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                     }
                 }
                 v[0] = (pp.entryName == null || pp.entryName.isEmpty()) ? v[1] : pp.entryName;
+                if (module != null) v[0] = module.i18n.piece(v[0]);
             } catch (Throwable t) {
                 Log.w(TAG, "palette decode failed", t);
             }

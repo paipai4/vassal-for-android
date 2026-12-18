@@ -1421,7 +1421,7 @@ public class BoardView extends View {
     public String getSelectedDeckDisplayName() {
         if (!hasSelectedDeck()) return "";
         VmodModule.DrawPileDef dp = deckConfigFor(selectedDeck);
-        if (dp != null && dp.name != null && !dp.name.isEmpty()) return dp.name;
+        if (dp != null && dp.name != null && !dp.name.isEmpty()) return dp.displayName();
         return "牌堆";
     }
 
@@ -3473,7 +3473,7 @@ public class BoardView extends View {
             canvas.drawLine(tb.left, tb.bottom, tb.right, tb.bottom, sep);
 
             String title = mw.md.buttonName == null || mw.md.buttonName.isEmpty()
-                ? mw.md.name : mw.md.buttonName;
+                ? mw.md.displayName() : mw.md.buttonName;
             Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
             tp.setColor(0xFF1F2328);
             tp.setTextSize(12f * dens);
@@ -3798,7 +3798,7 @@ public class BoardView extends View {
         activeChart = cw;
         setChartActiveItem(cw, 0);
         invalidate();
-        addLog("[图表] 打开窗口：" + (!wd.text.isEmpty() ? wd.text : wd.name));
+        addLog("[图表] 打开窗口：" + wd.displayText());
         return true;
     }
 
@@ -4067,7 +4067,7 @@ public class BoardView extends View {
             tp.setColor(0xFF1F2328);
             tp.setTextSize(12f * dens);
             tp.setTypeface(Typeface.DEFAULT_BOLD);
-            String title = cw.def.text == null || cw.def.text.isEmpty() ? cw.def.name : cw.def.text;
+            String title = cw.def.displayText();
             if (title == null) title = "图表";
             canvas.save();
             canvas.clipRect(cw.rect.left + 6f * dens, cw.rect.top,
@@ -5264,7 +5264,7 @@ public class BoardView extends View {
                 border.setColor(accessible ? 0xFFD8E6F5 : 0xFFE0B0B0);
                 canvas.drawRoundRect(r, 5f, 5f, border);
                 String text = accessible
-                    ? ((dp == null || dp.name == null || dp.name.isEmpty() ? "牌堆" : dp.name)
+                    ? ((dp == null || dp.name == null || dp.name.isEmpty() ? "牌堆" : dp.displayName())
                         + " × " + c.children.size())
                     : "?";
                 Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -8333,7 +8333,7 @@ public class BoardView extends View {
             return;
         }
         if (!deckMayContain(dp, p)) {
-            addLog("[牌堆] " + p.getName() + " 不符合牌堆「" + dp.name + "」的容纳限制");
+            addLog("[牌堆] " + p.getDisplayName() + " 不符合牌堆「" + dp.displayName() + "」的容纳限制");
             return;
         }
         VmodModule.MapDef targetMap = dp.owningBoard == null || dp.owningBoard.isEmpty()
@@ -8359,7 +8359,7 @@ public class BoardView extends View {
         if (locationChanged) {
             applyMapMoveKey(targetMap, java.util.Collections.singletonList(p));
         }
-        addLog("[系统] " + p.getName() + " 返回牌堆/盒：" + dp.name);
+        addLog("[系统] " + p.getDisplayName() + " 返回牌堆/盒：" + dp.displayName());
     }
 
     private String resolveMarkerDef(Trait t, String[] entryOut) {
@@ -12174,8 +12174,8 @@ public class BoardView extends View {
             addLog("[牌堆] 没有可送入「" + targetName + "」的牌");
             return false;
         }
-        addLog("[牌堆] 已将「" + (dp.name == null ? "" : dp.name) + "」的 " + moved.size()
-            + " 张牌送入「" + targetName + "」");
+        addLog("[牌堆] 已将「" + (dp.name == null ? "" : dp.displayName()) + "」的 " + moved.size()
+            + " 张牌送入「" + (targetDp == null ? targetName : targetDp.displayName()) + "」");
         return true;
     }
 
@@ -12314,7 +12314,7 @@ public class BoardView extends View {
         invalidate();
         commitUndo(before);
         if (listener != null) listener.onSelectionChanged(selected);
-        String nm = dp == null ? "" : dp.name;
+        String nm = dp == null ? "" : dp.displayName();
         addLog("[牌堆]" + (nm.isEmpty() ? "" : " " + nm) + " 已洗牌（" + c.children.size() + " 张）");
         return true;
     }
@@ -12449,7 +12449,7 @@ public class BoardView extends View {
             target.remove(child);
             target.add(child);
             if (names.length() > 0) names.append("、");
-            names.append(child.getName());
+            names.append(child.getDisplayName());
             lastDrawn = child;
             idx++;
         }
@@ -12460,9 +12460,9 @@ public class BoardView extends View {
             selectedDeck = null;
             selected = lastDrawn;
             if (listener != null) listener.onSelectionChanged(lastDrawn);
-            String nm = dp == null || dp.name == null ? "" : dp.name;
+            String nm = dp == null || dp.name == null ? "" : dp.displayName();
             addLog("[牌堆]" + (nm.isEmpty() ? "" : " " + nm) + " 抽出(" + idx + ")："
-                + (idx == 1 ? lastDrawn.getName() : names.toString()));
+                + (idx == 1 ? lastDrawn.getDisplayName() : names.toString()));
         } else {
             if (listener != null) listener.onSelectionChanged(selected);
             addLog("[牌堆] 抽牌");
@@ -12525,7 +12525,7 @@ public class BoardView extends View {
             invalidate();
             commitUndo(before);
             if (listener != null) listener.onSelectionChanged(selected);
-            addLog("[牌堆] " + (dc.name == null ? "牌堆命令" : dc.name) + " 作用于 " + applied + " 张牌");
+            addLog("[牌堆] " + (dc.name == null ? "牌堆命令" : dc.displayName()) + " 作用于 " + applied + " 张牌");
             return applied > 0;
         }
         if ("send".equals(dc.type)) {
@@ -12573,7 +12573,7 @@ public class BoardView extends View {
                 if (limit > 0 && selected.size() >= limit) break;
             }
             if (selected.isEmpty()) {
-                addLog("[牌堆] " + (dc.menuText == null || dc.menuText.isEmpty() ? "发送牌" : dc.menuText) + "：没有符合条件的牌");
+                addLog("[牌堆] " + (dc.displayName().isEmpty() ? "发送牌" : dc.displayName()) + "：没有符合条件的牌");
                 return false;
             }
             String before = snapshotState();
@@ -12596,8 +12596,8 @@ public class BoardView extends View {
             invalidate();
             commitUndo(before);
             if (listener != null) listener.onSelectionChanged(this.selected);
-            addLog("[牌堆] 已从「" + (dp == null ? "" : dp.name) + "」发送 " + selected.size()
-                + " 张牌到「" + targetName + "」");
+            addLog("[牌堆] 已从「" + (dp == null ? "" : dp.displayName()) + "」发送 " + selected.size()
+                + " 张牌到「" + (targetDp == null ? targetName : targetDp.displayName()) + "」");
             return true;
         }
         if ("sort".equals(dc.type)) {

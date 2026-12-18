@@ -26,7 +26,7 @@ public class GPiece {
 
     public static class Action {
         public final int type;
-        public final String label;
+        public String label;
         public final Trait trait;
         public final String keyId;
         public boolean enabled = true;
@@ -130,6 +130,11 @@ public class GPiece {
     private String rawName() {
         Trait b = basic();
         return b == null ? "" : b.commonName;
+    }
+
+    /** Display-only translated name (VASSAL BasicPiece localized name). Game logic keeps getName(). */
+    public String getDisplayName() {
+        return module == null ? getName() : module.i18n.piece(getName());
     }
 
     public Trait findTrait(String kind) {
@@ -1739,7 +1744,8 @@ public class GPiece {
                         any = true;
                     }
                     if (!any && t.nValues() > 1) {
-                        String base = t.layerName.isEmpty() ? "层" : t.layerName;
+                        String base = t.layerName.isEmpty() ? "层"
+                            : (module == null ? t.layerName : module.i18n.piece(t.layerName));
                         if (t.upKeyId.isEmpty()) {
                             t.upKeyId = "X:emb2:" + System.identityHashCode(t) + ":u";
                         }
@@ -2013,7 +2019,20 @@ public class GPiece {
             return list;
         }
         applyRestrictCommands(list);
+        localizeActionLabels(list);
         return list;
+    }
+
+    /** VASSAL KeyCommand.getLocalizedMenuText(): Piece.<menu text> -> translation. */
+    private void localizeActionLabels(List<Action> list) {
+        if (module == null || list == null || list.isEmpty()) return;
+        for (Action a : list) {
+            if (a == null) continue;
+            if (a.label != null && !a.label.isEmpty()) {
+                a.label = module.i18n.piece(a.label);
+            }
+            if (!a.children.isEmpty()) localizeActionLabels(a.children);
+        }
     }
 
     private String mlReplace(String fmt, String name, String zone, String board, String mapName, String x, String y) {
