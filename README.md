@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.7（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.7 修复 UI：牌堆盖板按实际卡牌尺寸绘制、可翻转棋盘 180° 渲染与网格/区域/吸附坐标映射、多选棋盘自动网格排列；加入容错保底：模块自定义组件/棋子/启动命令/预置开局或存档载入失败时跳过异常项或回退到模块初始设置，仍可正常进入游戏）。
+当前版本：0.1.8（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.8 底部操作条改为自适应多行 FlowLayout + 高度上限滚动，按钮更紧凑、文字单行省略，牌堆/棋子操作很多时自动分成多栏，不再单行横向滚动占满。）
 
 ## 当前已实现
 
@@ -696,3 +696,9 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
   - `PieceDecoder.decodeChain` 单 trait 解析失败只跳过该 trait 并继续内层；`VsavLoader` 逐命令、逐棋子读取/解码全部 try/catch，损坏/自定义棋子计入 `skipped` 而不使整局载入失败；`GPiece.draw` 与 `BoardView.onDraw` 全帧/逐棋子 try/catch，坏 trait 不会中断渲染；`BoardView.dispatchKey` 单 trait 按键异常被记录并继续；`runStartupCommands` 单条启动命令失败跳过后续继续。
   - 预置开局 `.vsav` 缺失/损坏/无法应用、或 `.vsav` 文件/存档库载入失败时，`GameActivity.fallbackToDefaultSetup` 提示并自动回退执行 `resetAll + runStartupCommands` 进入模块初始游戏；存档中个别自定义棋子跳过时日志提示数量并继续。
 - **实测**：合成测试模块（含未知自定义组件、可翻转棋盘、缺失的预置开局文件）在模拟器：开始设置显示棋盘选择与「翻转棋盘 180°」；勾选翻转后红/绿标记与文字整体旋转 180°，棋子仍正确绘制；选中 Broken Predef 开始后日志显示回退并进入默认初始设置，托盘/日志无异常；EAK 的 Soviet Command Card Display 牌堆盖板按 363×511 卡牌完整覆盖并显示「Soviet Available Supplemental Cards × 11」「Soviet Draw Pile × 6」；全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（仍仅 `_partial` 截断 zip）。
+
+### 0.1.8 底部操作条多行自适应与紧凑按钮（2026-12-18）
+- `GameActivity` 底部操作条由单行 `HorizontalScrollView + LinearLayout` 改为 `MaxHeightScrollView + FlowLayout`：按钮按可用宽度自动换行成多行（覆盖在取消键左侧区域），竖屏最多 3 行、横屏最多 2 行，超出后条内纵向滚动，不挤占过多地图空间；每次重新选中棋子/牌堆回到顶部。
+- `mkBottomButton` 压缩规格：11sp、单行省略、最小高度 30dp、内边距 7/2dp、外边距 2/1dp、宽度上限 `min(270dp, 屏宽/2)`；选中对象名称标签同步压缩为 11sp 单行省略、最大 180dp/半屏。
+- `updateChatFabLayout` 按底部操作条实际测量高度动态抬高聊天悬浮按钮（最低按 36dp 估算，布局完成后再次校正）。
+- **实测**：EAK 选中 `EAKh-sovcards-P-09_Reinf3`（牌堆内牌）时操作条自动分 3 行：名称+抽牌(5)+Draw specific cards… / Face down+Play Card+Mask/Unmask+40th Army Reserves / Discard；点击 Discard 正常执行并刷新为新牌堆菜单（Send Cards…/Face down/Play Card/Mask…/40th Army Reserves/Discard），不再需要横向滑动查找按钮。

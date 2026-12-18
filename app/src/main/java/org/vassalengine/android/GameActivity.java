@@ -86,8 +86,8 @@ public class GameActivity extends Activity implements BoardView.Listener {
     private boolean toolbarOverflowing;
     private int moduleInsertIndex;
     private FrameLayout mapArea;
-    private HorizontalScrollView actionScroll;
-    private LinearLayout actionBar;
+    private MaxHeightScrollView actionScroll;
+    private FlowLayout actionBar;
     private Button actionCancelBtn;
     private LinearLayout palettePanel;
     private HorizontalScrollView paletteGroupScroll;
@@ -4894,15 +4894,17 @@ public class GameActivity extends Activity implements BoardView.Listener {
     }
 
     private void buildActionBar() {
-        actionScroll = new HorizontalScrollView(this);
-        actionScroll.setHorizontalScrollBarEnabled(false);
+        actionScroll = new MaxHeightScrollView(this);
+        actionScroll.setVerticalScrollBarEnabled(false);
+        actionScroll.setFillViewport(false);
+        actionScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         actionScroll.setBackground(VassalUi.toolbarBg());
-        actionBar = new LinearLayout(this);
-        actionBar.setOrientation(LinearLayout.HORIZONTAL);
-        actionBar.setPadding(dp(6), dp(3), dp(6), dp(3));
-        actionScroll.addView(actionBar, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        actionBar = new FlowLayout(this);
+        actionBar.setPadding(dp(4), dp(1), dp(4), dp(1));
+        actionScroll.addView(actionBar, new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        lp.rightMargin = dp(58);
+        lp.rightMargin = dp(54);
         actionScroll.setVisibility(View.GONE);
         mapArea.addView(actionScroll, lp);
         actionCancelBtn = mkBottomButton("取消", v -> boardView.select(null));
@@ -4916,13 +4918,20 @@ public class GameActivity extends Activity implements BoardView.Listener {
         mapArea.addView(actionCancelBtn);
     }
 
+    private int actionBarMaxHeight() {
+        int row = dp(31);
+        return (isLandscape() ? row * 2 : row * 3) + dp(8);
+    }
+
     private void setActionBarVisible(boolean show) {
         if (actionScroll != null) {
+            if (show) actionScroll.setMaxHeight(actionBarMaxHeight());
             actionScroll.setVisibility(show ? View.VISIBLE : View.GONE);
         }
         if (actionCancelBtn != null) {
             actionCancelBtn.setVisibility(show ? View.VISIBLE : View.GONE);
         }
+        if (actionScroll != null) actionScroll.post(this::updateChatFabLayout);
     }
 
     private void buildPalettePanel() {
@@ -5100,8 +5109,14 @@ public class GameActivity extends Activity implements BoardView.Listener {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) p;
             boolean actionVisible = actionScroll != null
                 && actionScroll.getVisibility() == View.VISIBLE;
+            int bottom = dp(24);
+            if (actionVisible) {
+                int ah = actionScroll.getHeight();
+                if (ah <= 0) ah = dp(36);
+                bottom = ah + dp(8);
+            }
             lp.rightMargin = dp(26);
-            lp.bottomMargin = dp(actionVisible ? 58 : 24) + (chatCollapsed ? 0 : lastBottomInset);
+            lp.bottomMargin = bottom + (chatCollapsed ? 0 : lastBottomInset);
             chatFab.setLayoutParams(lp);
         }
     }
@@ -6307,14 +6322,18 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         boolean paletteOpen = palettePanel != null && palettePanel.getVisibility() == View.VISIBLE;
         setActionBarVisible(!paletteOpen);
+        if (actionScroll != null) actionScroll.scrollTo(0, 0);
         String pn = p != null ? p.getName() : boardView.getSelectedDeckDisplayName();
         if (pn != null && !pn.isEmpty()) {
             TextView label = new TextView(this);
             label.setText(pn);
             label.setTextColor(VassalUi.ACCENT);
             label.setTypeface(Typeface.DEFAULT_BOLD);
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            label.setPadding(dp(6), 0, dp(10), 0);
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setMaxWidth(Math.min(dp(180), getResources().getDisplayMetrics().widthPixels / 2));
+            label.setPadding(dp(4), 0, dp(6), 0);
             label.setGravity(Gravity.CENTER_VERTICAL);
             actionBar.addView(label);
         }
@@ -6424,6 +6443,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
             }
         }
         updateChatFabLayout();
+        if (actionScroll != null) actionScroll.post(this::updateChatFabLayout);
     }
 
     private void promptDeckDrawCount(final GPiece p, final int max) {
@@ -6505,15 +6525,23 @@ public class GameActivity extends Activity implements BoardView.Listener {
     private Button mkBottomButton(String text, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
-        VassalUi.styleButton(b, 12, this);
-        b.setPadding(dp(12), dp(6), dp(12), dp(6));
-        b.setMinHeight(dp(40));
-        b.setMinimumHeight(dp(40));
+        VassalUi.styleButton(b, 11, this);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setIncludeFontPadding(false);
+        b.setPadding(dp(7), dp(2), dp(7), dp(2));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(30));
+        b.setMinimumHeight(dp(30));
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        b.setMaxWidth(Math.min(dp(270), Math.max(dp(120), screenW / 2)));
         if (l != null) {
             b.setOnClickListener(l);
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(3), 0, dp(3), 0);
+        lp.setMargins(dp(2), dp(1), dp(2), dp(1));
         b.setLayoutParams(lp);
         return b;
     }
