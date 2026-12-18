@@ -121,6 +121,7 @@ public class BoardView extends View {
     private VmodModule.MapDef map;
     private List<GPiece> pieces = new ArrayList<>();
     private GPiece selected;
+    private ContainerInfo selectedDeck;
     private Listener listener;
     private final Paint piecePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint boardPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
@@ -279,8 +280,9 @@ public class BoardView extends View {
     }
     private final List<MapWindow> mapWindows = new ArrayList<>();
     private MapWindow activeWindowTouch;
-    private int windowTouchMode; // 0 none, 1 move window, 2 piece, 3 close
+    private int windowTouchMode; // 0 none, 1 move window, 2 piece, 3 close, 6 select deck
     private GPiece windowDragPiece;
+    private ContainerInfo windowTouchDeck;
     private boolean windowPieceCanDrag;
     private boolean windowPieceDragging;
     private float windowDownX, windowDownY;
@@ -462,6 +464,14 @@ public class BoardView extends View {
                         return true;
                     }
                 }
+                if (p == null && map != null) {
+                    ContainerInfo deck = findDeckAtForSelect(map, wx, wy);
+                    if (deck != null) {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        selectDeck(deck);
+                        return true;
+                    }
+                }
                 if (p != null) {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                 } else if (expandedStack != null) {
@@ -510,6 +520,12 @@ public class BoardView extends View {
                     }
                     float hwx = screenToWorldX(e.getX());
                     float hwy = screenToWorldY(e.getY());
+                    ContainerInfo deck = map == null ? null : findDeckAtForSelect(map, hwx, hwy);
+                    if (deck != null) {
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        selectDeck(deck);
+                        return;
+                    }
                     if (map != null && map.locationHighlighter != null) {
                         triggerLocationHighlight(map, hwx, hwy, false, false);
                     } else if (map != null && map.lookAt != null) {
@@ -912,7 +928,9 @@ public class BoardView extends View {
         activeWindowTouch = null;
         windowTouchMode = 0;
         windowDragPiece = null;
+        windowTouchDeck = null;
         windowPieceDragging = false;
+        selectedDeck = null;
         if (m != null) {
             globalProps.putAll(m.globalProperties);
             m.pieceLookup = this::onlineFindPieceById;
@@ -1037,6 +1055,7 @@ public class BoardView extends View {
         this.map = md;
         clearExpansion();
         selected = null;
+        selectedDeck = null;
         if (md == null || module == null) {
             pieces = new ArrayList<>();
             invalidate();
@@ -1078,6 +1097,7 @@ public class BoardView extends View {
         applyGeometry(map);
         clearExpansion();
         selected = null;
+        selectedDeck = null;
         initialFitPending = true;
         if (getWidth() > 0) fitToScreen();
         invalidate();
@@ -1298,6 +1318,7 @@ public class BoardView extends View {
         if (p != null && !isOnVisibleMap(p)) {
             p = null;
         }
+        selectedDeck = null;
         if (selected != null && selected != p) {
             selected.clearPeeking();
         }
@@ -1315,6 +1336,7 @@ public class BoardView extends View {
         if (p != null && !isOnVisibleMap(p)) {
             p = null;
         }
+        selectedDeck = null;
         if (selected != null && selected != p) {
             selected.clearPeeking();
         }
@@ -1322,6 +1344,39 @@ public class BoardView extends View {
         if (listener != null) {
             listener.onSelectionChanged(p);
         }
+    }
+
+    /** Select a deck container directly (including an empty DrawPile with no top card). */
+    private void selectDeck(ContainerInfo c) {
+        if (c == null || !c.deck) {
+            select(null);
+            return;
+        }
+        if (selected != null) {
+            selected.clearPeeking();
+        }
+        selected = null;
+        selectedDeck = c;
+        invalidate();
+        if (listener != null) {
+            listener.onSelectionChanged(null);
+        }
+    }
+
+    public boolean hasSelectedDeck() {
+        if (selectedDeck == null) return false;
+        if (!restoreContainers.containsValue(selectedDeck)) {
+            selectedDeck = null;
+            return false;
+        }
+        return true;
+    }
+
+    public String getSelectedDeckDisplayName() {
+        if (!hasSelectedDeck()) return "";
+        VmodModule.DrawPileDef dp = deckConfigFor(selectedDeck);
+        if (dp != null && dp.name != null && !dp.name.isEmpty()) return dp.name;
+        return "牌堆";
     }
 
     // ------------------------------------------------------------------
@@ -1405,7 +1460,13 @@ public class BoardView extends View {
             activeWindowTouch = null;
             windowTouchMode = 0;
             windowDragPiece = null;
+            windowTouchDeck = null;
             windowPieceDragging = false;
+        }
+        if (selectedDeck != null && mw.md != null && mw.md.name != null
+            && mw.md.name.equals(canonicalMapName(selectedDeck.map == null ? "" : selectedDeck.map))) {
+            selectedDeck = null;
+            if (listener != null) listener.onSelectionChanged(null);
         }
         List<GPiece> list = module == null ? null : mapPieces.get(mw.md.name);
         if (selected != null && list != null && list.contains(selected)) {
@@ -1420,7 +1481,9 @@ public class BoardView extends View {
             activeWindowTouch = null;
             windowTouchMode = 0;
             windowDragPiece = null;
+            windowTouchDeck = null;
             windowPieceDragging = false;
+            selectedDeck = null;
             invalidate();
         }
     }
@@ -3402,6 +3465,7 @@ public class BoardView extends View {
             activeWindowTouch = null;
             windowTouchMode = 0;
             windowDragPiece = null;
+            windowTouchDeck = null;
             windowPieceDragging = false;
             if (module == null || mapWindows.isEmpty()) return false;
             float x = event.getX();
@@ -3449,7 +3513,11 @@ public class BoardView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            if (action == MotionEvent.ACTION_UP && windowTouchMode == 3) {
+            if (action == MotionEvent.ACTION_UP && windowTouchMode == 6) {
+                if (windowTouchDeck != null && mw.contentRect.contains(x, y)) {
+                    selectDeck(windowTouchDeck);
+                }
+            } else if (action == MotionEvent.ACTION_UP && windowTouchMode == 3) {
                 if (mw.closeRect.contains(x, y)) closeMapWindow(mw);
             } else if (action == MotionEvent.ACTION_UP && windowTouchMode == 4) {
                 if (!mw.toolsRect.isEmpty() && mw.toolsRect.contains(x, y) && listener != null) {
@@ -3490,6 +3558,7 @@ public class BoardView extends View {
             activeWindowTouch = null;
             windowTouchMode = 0;
             windowDragPiece = null;
+            windowTouchDeck = null;
             windowPieceDragging = false;
             windowDragBefore = null;
             return true;
@@ -3504,6 +3573,7 @@ public class BoardView extends View {
         windowDownX = x;
         windowDownY = y;
         windowDragPiece = null;
+        windowTouchDeck = null;
         windowPieceDragging = false;
         windowDragBefore = null;
         windowTouchMode = 0;
@@ -3543,6 +3613,12 @@ public class BoardView extends View {
             windowPieceStartY = vy;
             windowPieceOffX = wx - vx;
             windowPieceOffY = wy - vy;
+        } else {
+            ContainerInfo deck = findDeckAtForSelect(mw.md, wx, wy);
+            if (deck != null) {
+                windowTouchMode = 6;
+                windowTouchDeck = deck;
+            }
         }
     }
 
@@ -4697,6 +4773,11 @@ public class BoardView extends View {
             }
         }
         afterMoveUpdateMats(group);
+        if (map != null) {
+            for (GPiece q : group) {
+                if (q != null) settleDeckAfterMove(q, map);
+            }
+        }
         applyMapMoveKey(map, group);
         lastMovedPieces.clear();
         for (GPiece q : group) {
@@ -10042,6 +10123,7 @@ public class BoardView extends View {
                 pieces = piecesForMap(map);
             }
             selected = null;
+            selectedDeck = null;
             if (mapChanged) {
                 initialFitPending = true;
                 if (getWidth() > 0) {
@@ -10550,6 +10632,7 @@ public class BoardView extends View {
             applyGeometry(target);
             pieces = piecesForMap(target);
             selected = null;
+            selectedDeck = null;
             initialFitPending = true;
             if (getWidth() > 0) {
                 fitToScreen();
@@ -10777,6 +10860,7 @@ public class BoardView extends View {
         undoStack.clear();
         redoStack.clear();
         selected = null;
+        selectedDeck = null;
         pieces = new ArrayList<GPiece>();
         onlineBaseline.clear();
         onlineBaselineProps.clear();
@@ -11021,6 +11105,7 @@ public class BoardView extends View {
         undoStack.clear();
         redoStack.clear();
         selected = null;
+        selectedDeck = null;
         pieces = new ArrayList<GPiece>();
         if (listener != null) listener.onSelectionChanged(null);
         if (listener != null) listener.onTurnTrackerChanged();
@@ -11063,6 +11148,7 @@ public class BoardView extends View {
             pieces = new ArrayList<GPiece>();
         }
         selected = null;
+        selectedDeck = null;
         undoStack.clear();
         redoStack.clear();
         initialFitPending = true;
@@ -11841,6 +11927,27 @@ public class BoardView extends View {
         return true;
     }
 
+    private ContainerInfo findDeckAtForSelect(VmodModule.MapDef md, float wx, float wy) {
+        if (md == null || module == null) return null;
+        ContainerInfo best = null;
+        float bestD = Float.MAX_VALUE;
+        for (ContainerInfo c : restoreContainers.values()) {
+            if (c == null || !c.deck || c.map == null) continue;
+            if (!canonicalMapName(c.map).equals(md.name)) continue;
+            VmodModule.DrawPileDef dp = deckConfigFor(c);
+            RectF r = deckRect(c, dp);
+            float margin = Math.max(14f, Math.min(r.width(), r.height()) * 0.18f);
+            r.inset(-margin, -margin);
+            if (!r.contains(wx, wy)) continue;
+            float d = Math.abs(wx - c.x) + Math.abs(wy - c.y);
+            if (d < bestD) {
+                bestD = d;
+                best = c;
+            }
+        }
+        return best;
+    }
+
     private ContainerInfo findDeckAt(VmodModule.MapDef md, float wx, float wy, GPiece moving) {
         if (md == null || module == null) return null;
         ContainerInfo best = null;
@@ -11956,6 +12063,9 @@ public class BoardView extends View {
     }
 
     private ContainerInfo deckContainer(GPiece p) {
+        if (p == null) {
+            return hasSelectedDeck() ? selectedDeck : null;
+        }
         String id = findDeckContainerId(p);
         return id == null ? null : restoreContainers.get(id);
     }
@@ -12126,8 +12236,7 @@ public class BoardView extends View {
     }
 
     public boolean drawDeckCards(GPiece p, int count, List<String> specificIds) {
-        String cid = findDeckContainerId(p);
-        ContainerInfo c = cid == null ? null : restoreContainers.get(cid);
+        ContainerInfo c = deckContainer(p);
         if (c == null || c.children.isEmpty()) {
             return false;
         }
@@ -12212,6 +12321,7 @@ public class BoardView extends View {
         invalidate();
         commitUndo(before);
         if (lastDrawn != null) {
+            selectedDeck = null;
             selected = lastDrawn;
             if (listener != null) listener.onSelectionChanged(lastDrawn);
             String nm = dp == null || dp.name == null ? "" : dp.name;

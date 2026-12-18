@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.5（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.5 修复复杂模块（EAK）牌堆归堆/手牌抽牌/弃牌重洗流程：浮动地图窗抽牌按钮、按键外层到内层执行顺序、DeckName 与 `{表达式}` 解析、空牌堆容器和拖放归堆）。
+当前版本：0.1.6（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.6 让牌堆（含空牌堆）在浮动地图窗/主地图可直接点选，底部操作条完整模拟桌面右键牌堆菜单：抽牌/抽多张/抽特定牌/洗牌/倒序/翻面/保存加载/牌堆命令/重洗送入目标牌堆）。
 
 ## 当前已实现
 
@@ -680,3 +680,9 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
   - 操作条新增 `reshufflable + reshuffleCommand + reshuffleTarget` 的“重洗送入目标牌堆”按钮（如 EAK `Send Cards to Soviet Draw Pile` / `Send Cards to Available Supplemental Cards Deck`），`sendDeckToTarget` 整体移动牌堆并同步地图列表与撤销快照。
   - `PlayerHand` 浮动窗的 `worldW/worldH` 纳入棋盘尺寸，牌堆成员不再参与手牌横向展开；已抽到手上的牌、牌堆顶牌显示与牌堆计数保持一致。
 - **验证**：EAK 模块（v1.32，New Game／Referee-Solitaire）模拟器实测：次要卡从可用增援牌堆拖入抽牌堆后计数由 6→7 且选中牌可展开牌堆操作条；点击手牌区 `SovDrawCardsButton` 成功从抽牌堆抽 1 张到 Soviet Hand（日志 `CardNum = sc1`、`EAKh-sovcards-P-01_Init-Prim → 地图 Soviet Hand`，抽牌堆 6→5）；把 `EAKh-sovcards-P-09_Reinf3` 拖出后点「Discard」进入 `Soviet Discarded Supplemental Cards`（1 张），再点「Send Cards to Available Supplemental Cards Deck」后弃牌堆清零、可用增补牌堆由 11→12。全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（8 个失败仍全为 `_partial` 截断 zip，根目录与 `_tests` 全部通过，EAK 加载 7 地图/371 面板/561 解码）。
+
+### 0.1.6 牌堆点击/空牌堆直接操作与底部栏完整模拟桌面右键菜单（2026-12-18）
+- `BoardView.selectedDeck` 支持直接选中 `ContainerInfo` 牌堆，无需牌堆里存在可点击的牌：主地图单击/长按牌堆空白区域、浮动地图窗（MapWindow）点选牌堆矩形都会选中该牌堆（含空 DrawPile）；`findDeckAtForSelect` 不要求牌堆可访问，无权限牌堆也能被选中并显示“牌堆不可用”。
+- `deckContainer(null)` 解析为当前选中的牌堆；抽牌/多张/特定牌、洗牌、倒序、翻面、保存/加载、DeckGlobalKeyCommand/Send/Stop/Sort 命令与 `sendDeckToTarget` 均支持空/非空选中牌堆；底部栏在选中空牌堆时也显示完整牌堆菜单（含重洗送入目标牌堆按钮）。
+- 主地图 tap-to-move 选中棋子落到牌堆范围时也走 `settleDeckAfterMove` 吸附归堆；牌堆被移出/切换地图/撤销恢复时清理 `selectedDeck`。
+- 模拟器实测（debug）：EAK Soviet Command Card Display 直接点空 `Soviet Discarded Primary Cards` 弹出底部栏「Soviet Discarded Primary Cards」+「Send Cards to Soviet Draw Pile」；将 `Cards Entering Play` 的 `P-09_Reinf3` 拖入空的 `Supplemental Discards` 后计数为 1 并显示「抽牌(1)」「Send Cards to Available Supplemental...」；手牌区抽牌按钮仍正常（抽到 `P-17_Init-Prim`）。

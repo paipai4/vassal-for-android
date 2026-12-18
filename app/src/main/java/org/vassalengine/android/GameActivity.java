@@ -3056,7 +3056,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
             final GPiece p = deckIoPiece;
             new Thread(() -> {
                 try {
-                    String text = p == null ? "" : boardView.encodeDeckForSave(p);
+                    String text = boardView.encodeDeckForSave(p);
                     try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
                         if (out == null) {
                             ui.post(() -> toast("无法写入牌堆文件"));
@@ -3067,7 +3067,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                     int n = boardView.deckCardCount(p);
                     ui.post(() -> {
                         toast("牌堆已保存（" + n + " 张）");
-                        if (boardView != null && p != null) boardView.addLog("[牌堆] 已保存牌堆（" + n + " 张）");
+                        if (boardView != null) boardView.addLog("[牌堆] 已保存牌堆（" + n + " 张）");
                         refreshChat();
                     });
                 } catch (Throwable t) {
@@ -3090,7 +3090,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                     while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
                     final String text = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
                     ui.post(() -> {
-                        boolean ok = p != null && boardView.loadDeckFromText(p, text);
+                        boolean ok = boardView.loadDeckFromText(p, text);
                         if (!ok) toast("加载牌堆失败：不是有效的 VASSAL 牌堆存档");
                         refreshChat();
                     });
@@ -6247,14 +6247,15 @@ public class GameActivity extends Activity implements BoardView.Listener {
     @Override
     public void onSelectionChanged(GPiece p) {
         actionBar.removeAllViews();
-        if (p == null) {
+        boolean deckSelected = p == null && boardView.hasSelectedDeck();
+        if (p == null && !deckSelected) {
             setActionBarVisible(false);
             updateChatFabLayout();
             return;
         }
         boolean paletteOpen = palettePanel != null && palettePanel.getVisibility() == View.VISIBLE;
         setActionBarVisible(!paletteOpen);
-        String pn = p.getName();
+        String pn = p != null ? p.getName() : boardView.getSelectedDeckDisplayName();
         if (pn != null && !pn.isEmpty()) {
             TextView label = new TextView(this);
             label.setText(pn);
@@ -6265,7 +6266,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
             label.setGravity(Gravity.CENTER_VERTICAL);
             actionBar.addView(label);
         }
-        if (boardView.isDeckPiece(p)) {
+        if (deckSelected || (p != null && boardView.isDeckPiece(p))) {
             int deckCards = boardView.deckCardCount(p);
             VmodModule.DrawPileDef dp = boardView.getDeckConfig(p);
             if (!boardView.isDeckAccessible(p)) {
@@ -6296,7 +6297,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                         ? "倒序" : dp.reverseCommand;
                     actionBar.addView(mkBottomButton(label, v -> boardView.reverseDeck(p)));
                 }
-                if (dp != null && dp.reshufflable && deckCards > 0
+                if (dp != null && dp.reshufflable
                     && dp.reshuffleCommand != null && !dp.reshuffleCommand.trim().isEmpty()
                     && dp.reshuffleTarget != null && !dp.reshuffleTarget.trim().isEmpty()) {
                     actionBar.addView(mkBottomButton(dp.reshuffleCommand, v -> {
@@ -6333,37 +6334,41 @@ public class GameActivity extends Activity implements BoardView.Listener {
                 }
             }
         }
-        int stackN = boardView.stackCount(p);
-        if (stackN > 1) {
-            if (boardView.isStackExpanded(p)) {
-                actionBar.addView(mkBottomButton("收起堆叠", v -> boardView.collapseExpandedStack()));
-            } else {
-                actionBar.addView(mkBottomButton("展开堆叠", v -> boardView.toggleStackExpansion(p)));
-                actionBar.addView(mkBottomButton("叠(" + stackN + ") 下一枚", v -> boardView.cycleStack(p)));
+        if (p != null) {
+            int stackN = boardView.stackCount(p);
+            if (stackN > 1) {
+                if (boardView.isStackExpanded(p)) {
+                    actionBar.addView(mkBottomButton("收起堆叠", v -> boardView.collapseExpandedStack()));
+                } else {
+                    actionBar.addView(mkBottomButton("展开堆叠", v -> boardView.toggleStackExpansion(p)));
+                    actionBar.addView(mkBottomButton("叠(" + stackN + ") 下一枚", v -> boardView.cycleStack(p)));
+                }
+                // Desktop VASSAL StackMetrics order controls (Right/Left/Up/Down
+                // move-up/down/top/bottom keys) adapted to touch buttons.
+                actionBar.addView(mkBottomButton("上移", v -> boardView.moveStackUp(p)));
+                actionBar.addView(mkBottomButton("下移", v -> boardView.moveStackDown(p)));
+                actionBar.addView(mkBottomButton("置顶", v -> boardView.moveStackTop(p)));
+                actionBar.addView(mkBottomButton("置底", v -> boardView.moveStackBottom(p)));
             }
-            // Desktop VASSAL StackMetrics order controls (Right/Left/Up/Down
-            // move-up/down/top/bottom keys) adapted to touch buttons.
-            actionBar.addView(mkBottomButton("上移", v -> boardView.moveStackUp(p)));
-            actionBar.addView(mkBottomButton("下移", v -> boardView.moveStackDown(p)));
-            actionBar.addView(mkBottomButton("置顶", v -> boardView.moveStackTop(p)));
-            actionBar.addView(mkBottomButton("置底", v -> boardView.moveStackBottom(p)));
-        }
-        List<GPiece.Action> actions = p.getActions();
-        if (actions.isEmpty()) {
-            Button none = mkBottomButton("无可用操作", null);
-            none.setEnabled(false);
-            actionBar.addView(none);
-        } else {
-            for (final GPiece.Action a : actions) {
-                Button ab = mkBottomButton(a.label, v -> {
-                    if (!a.children.isEmpty()) {
-                        showActionSubmenu(p, a);
-                    } else {
-                        boardView.applyAction(p, a);
-                    }
-                });
-                ab.setEnabled(a.enabled);
-                actionBar.addView(ab);
+            List<GPiece.Action> actions = p.getActions();
+            if (actions.isEmpty()) {
+                if (!deckSelected && !boardView.isDeckPiece(p)) {
+                    Button none = mkBottomButton("无可用操作", null);
+                    none.setEnabled(false);
+                    actionBar.addView(none);
+                }
+            } else {
+                for (final GPiece.Action a : actions) {
+                    Button ab = mkBottomButton(a.label, v -> {
+                        if (!a.children.isEmpty()) {
+                            showActionSubmenu(p, a);
+                        } else {
+                            boardView.applyAction(p, a);
+                        }
+                    });
+                    ab.setEnabled(a.enabled);
+                    actionBar.addView(ab);
+                }
             }
         }
         updateChatFabLayout();
