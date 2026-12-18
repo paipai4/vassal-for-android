@@ -49,6 +49,14 @@ public class VmodModule {
         public int opacity = 100;
     }
 
+    /** One BoardPicker slot entry from the module's default setup string. */
+    public static class BoardPick {
+        public String name = "";
+        public boolean reversed;
+        public int col;
+        public int row;
+    }
+
     public static class BoardDef {
         public String name = "";
         public String image = "";
@@ -89,6 +97,7 @@ public class VmodModule {
         public String entryName = "";
         public String pieceDef = "";
         public String deckId = "";
+        public String deckName = "";
         public boolean deckFaceDown;
     }
 
@@ -372,6 +381,10 @@ public class VmodModule {
         public int selectionThickness = 2;
         public boolean privateMap;
         public boolean playerHand;
+        /** Map attribute allowMultiple: BoardPicker may place more than one board. */
+        public boolean allowMultiple;
+        /** True when the module has no default BoardPicker setup and offers multiple boards. */
+        public boolean boardSelectionNeeded;
         /** OCS MapOverride: multiple player views / view restrictions enabled. */
         public boolean viewsEnabled;
         public static class OcsView {
@@ -397,6 +410,11 @@ public class VmodModule {
         public int unexSepX = 2;
         public int unexSepY = 4;
         public int handSepX = 12;
+        /** All Board definitions declared by the BoardPicker (not all are active). */
+        public final List<BoardDef> possibleBoards = new ArrayList<>();
+        /** Parsed default BoardPicker setup entries (empty when no default setup exists). */
+        public final List<BoardPick> boardPickerSetup = new ArrayList<>();
+        /** Active boards selected for this map in BoardPicker slot order. */
         public final List<BoardDef> boards = new ArrayList<>();
         public final List<SetupPiece> setupPieces = new ArrayList<>();
         public final List<CounterDetailDef> counterDetailViewers = new ArrayList<>();
@@ -656,12 +674,21 @@ public class VmodModule {
         public boolean html;
     }
 
+    public static class WindowItem {
+        /** "chart" (image), "html" (HtmlChart), or "map" (embedded WidgetMap). */
+        public String kind = "chart";
+        public String label = "";
+        public String mapName = "";
+        public ChartDef chart;
+    }
+
     public static class ModuleWindowDef {
         public String type = "";
         public String name = "";
         public String text = "";
         public String tooltip = "";
         public String icon = "";
+        public final List<WindowItem> items = new ArrayList<>();
         public final List<ChartDef> charts = new ArrayList<>();
     }
 
@@ -818,6 +845,21 @@ public class VmodModule {
     public final List<TurnTrackerModel> turnTrackers = new ArrayList<>();
     public ChessClockModel chessClock;
     public final List<ModuleWindowDef> windows = new ArrayList<>();
+    /** Immutable trait interning cache (see PieceDecoder.shareImmutableTrait). */
+    private final Map<String, Map<String, Trait>> sharedTraits = new HashMap<>();
+
+    public Trait internSharedTrait(String kind, String key, Trait trait) {
+        if (kind == null || key == null || trait == null) return trait;
+        Map<String, Trait> byKey = sharedTraits.get(kind);
+        if (byKey == null) {
+            byKey = new HashMap<>();
+            sharedTraits.put(kind, byKey);
+        }
+        Trait existing = byKey.get(key);
+        if (existing != null) return existing;
+        byKey.put(key, trait);
+        return trait;
+    }
     public final List<DrawPileDef> drawPiles = new ArrayList<>();
     public final List<PredefinedSetupDef> predefinedSetups = new ArrayList<>();
     public final java.util.LinkedHashMap<String, String> actionScripts = new java.util.LinkedHashMap<>();
@@ -1119,12 +1161,14 @@ public class VmodModule {
         if (m.ocs.present) m.ocs.configureFromModule();
         m.gpi.setImages(m.images, m);
         m.images.setGpi(m.gpi);
+        m.resolveBoardSelections();
         // Load terrainMaps/<board>.txt files referenced by terrain.TerrainMap.
         {
             java.util.HashSet<String> seenBoards = new java.util.HashSet<>();
             for (MapDef md : m.maps) {
                 if (md == null) continue;
-                for (BoardDef bd : md.boards) {
+                List<BoardDef> candidates = md.possibleBoards.isEmpty() ? md.boards : md.possibleBoards;
+                for (BoardDef bd : candidates) {
                     if (bd == null || bd.name == null || bd.name.isEmpty()) continue;
                     if (!seenBoards.add(bd.name)) continue;
                     String txt = null;
@@ -1173,6 +1217,116 @@ public class VmodModule {
             }
         }
         return m;
+    }
+
+    /**
+     * Resolve BoardPicker slot setup entries into the active board list. VASSAL only places boards
+     * selected by the default setup (or chosen by the player); declaring multiple scenario/variant
+     * boards in a BoardPicker must not stitch every possible board onto the map.
+     */
+    private void resolveBoardSelections() {
+        for (MapDef md : maps) {
+            if (md == null) continue;
+            md.boards.clear();
+            md.boardSelectionNeeded = false;
+            if (!md.boardPickerSetup.isEmpty()) {
+                for (BoardPick pick : md.boardPickerSetup) {
+                    BoardDef src = findPossibleBoard(md, pick.name);
+                    if (src == null) continue;
+                    BoardDef bd = copyBoardDef(src);
+                    bd.col = pick.col;
+                    bd.row = pick.row;
+                    bd.reversed = pick.reversed;
+                    md.boards.add(bd);
+                }
+            }
+            if (md.boards.isEmpty()) {
+                if (!md.possibleBoards.isEmpty()) {
+                    BoardDef bd = copyBoardDef(md.possibleBoards.get(0));
+                    bd.col = 0;
+                    bd.row = 0;
+                    md.boards.add(bd);
+                    md.boardSelectionNeeded = md.possibleBoards.size() > 1 && md.boardPickerSetup.isEmpty();
+                }
+            }
+        }
+    }
+
+    private static BoardDef findPossibleBoard(MapDef md, String name) {
+        if (md == null) return null;
+        String wanted = name == null ? "" : name;
+        for (BoardDef bd : md.possibleBoards) {
+            if (wanted.equals(bd.name == null ? "" : bd.name)) return bd;
+        }
+        if (wanted.isEmpty() && md.possibleBoards.size() == 1) return md.possibleBoards.get(0);
+        return null;
+    }
+
+    private static BoardDef copyBoardDef(BoardDef src) {
+        BoardDef bd = new BoardDef();
+        if (src == null) return bd;
+        bd.name = src.name;
+        bd.image = src.image;
+        bd.reversible = src.reversible;
+        bd.reversed = src.reversed;
+        bd.col = src.col;
+        bd.row = src.row;
+        bd.width = src.width;
+        bd.height = src.height;
+        bd.zones.addAll(src.zones);
+        bd.zoneInfos.addAll(src.zoneInfos);
+        bd.zoneHighlights.putAll(src.zoneHighlights);
+        bd.hasZoneHighlighter = src.hasZoneHighlighter;
+        bd.backgroundGrid = src.backgroundGrid;
+        bd.setupBoard = src.setupBoard;
+        bd.setupPieceWidth = src.setupPieceWidth;
+        bd.setupPieceHeight = src.setupPieceHeight;
+        bd.setupLines.addAll(src.setupLines);
+        return bd;
+    }
+
+    /** Maps whose BoardPicker has several possible boards and no default setup selection. */
+    public List<MapDef> boardSelectionMaps() {
+        List<MapDef> out = new ArrayList<>();
+        for (MapDef md : maps) {
+            if (md != null && md.boardSelectionNeeded && md.possibleBoards.size() > 1) out.add(md);
+        }
+        return out;
+    }
+
+    /**
+     * Apply the player's BoardPicker choice. Selected boards are placed sequentially left to right
+     * in BoardPicker slot order (slot (0,0), (1,0), ...), preserving each board's grid/zones.
+     */
+    public void applyBoardSelection(MapDef md, List<BoardDef> selected) {
+        if (md == null) return;
+        List<BoardDef> use = new ArrayList<>();
+        if (selected != null) {
+            for (BoardDef bd : selected) {
+                if (bd != null) use.add(bd);
+            }
+        }
+        if (use.isEmpty() && !md.possibleBoards.isEmpty()) use.add(md.possibleBoards.get(0));
+        md.boards.clear();
+        for (int i = 0; i < use.size(); i++) {
+            BoardDef bd = copyBoardDef(use.get(i));
+            bd.col = i;
+            bd.row = 0;
+            bd.reversed = false;
+            md.boards.add(bd);
+        }
+        // Private maps that reuse this map's boards must follow the new selection.
+        for (MapDef other : maps) {
+            if (other == null || other == md || !other.privateMap) continue;
+            if (other.useBoards == null || other.useBoards.isEmpty()) continue;
+            if (other.useBoards.equals(md.name) || other.useBoards.equals(md.fileName)) {
+                other.boards.clear();
+                for (int i = 0; i < md.boards.size(); i++) {
+                    BoardDef bd = copyBoardDef(md.boards.get(i));
+                    other.boards.add(bd);
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1229,8 +1383,15 @@ public class VmodModule {
                     bd.name = actual.getAttribute("name");
                     bd.image = actual.getAttribute("image");
                     bd.reversible = "true".equals(actual.getAttribute("reversible"));
+                    bd.width = parseIntAttr(attrStr(actual, "width", "0"), 0);
+                    bd.height = parseIntAttr(attrStr(actual, "height", "0"), 0);
+                    if ("SetupBoard".equals(local(actual))) {
+                        bd.setupBoard = true;
+                        bd.setupPieceWidth = parseIntAttr(attrStr(actual, "PieceWidth", "100"), 100);
+                        bd.setupPieceHeight = parseIntAttr(attrStr(actual, "PieceHeight", "100"), 100);
+                    }
                     parseBoardGrid(actual, bd);
-                    md.boards.add(bd);
+                    md.possibleBoards.add(bd);
                 }
                 return;
             }
@@ -1272,9 +1433,13 @@ public class VmodModule {
 
     private static BoardDef findBoardDef(MapDef md, String name) {
         if (md == null) return null;
+        for (BoardDef bd : md.possibleBoards) {
+            if (name != null && name.equals(bd.name)) return bd;
+        }
         for (BoardDef bd : md.boards) {
             if (name != null && name.equals(bd.name)) return bd;
         }
+        if (!md.possibleBoards.isEmpty()) return md.possibleBoards.get(0);
         return md.boards.isEmpty() ? null : md.boards.get(0);
     }
 
@@ -1319,7 +1484,9 @@ public class VmodModule {
                 if (bd != null) return bd;
             }
         }
-        return md == null || md.boards.isEmpty() ? null : md.boards.get(0);
+        if (md == null) return null;
+        return !md.possibleBoards.isEmpty() ? md.possibleBoards.get(0)
+            : (md.boards.isEmpty() ? null : md.boards.get(0));
     }
 
     private String groupForTarget(Element target) {
@@ -1483,6 +1650,31 @@ public class VmodModule {
     }
 
     private void collectCharts(Element e, ModuleWindowDef w) {
+        collectWindowItems(e, w, "");
+    }
+
+    private static String widgetLabel(Element e) {
+        String v = e.getAttribute("entryName");
+        if (v == null || v.isEmpty()) v = e.getAttribute("name");
+        if (v == null || v.isEmpty()) v = e.getAttribute("chartName");
+        if (v == null || v.isEmpty()) v = e.getAttribute("title");
+        return v == null ? "" : v.trim();
+    }
+
+    private static String widgetMapName(Element mapWidget) {
+        for (Element c : children(mapWidget)) {
+            if (isMapTag(local(c))) {
+                String n = c.getAttribute("mapName");
+                if (n == null || n.isEmpty()) n = c.getAttribute("name");
+                if (n != null && !n.isEmpty()) return n;
+            }
+            String deep = widgetMapName(c);
+            if (deep != null && !deep.isEmpty()) return deep;
+        }
+        return "";
+    }
+
+    private void collectWindowItems(Element e, ModuleWindowDef w, String prefix) {
         for (Element c : children(e)) {
             String t = local(c);
             if ("Chart".equals(t) || "HtmlChart".equals(t)) {
@@ -1494,10 +1686,35 @@ public class VmodModule {
                 if (cd.fileName.isEmpty() && cd.html) cd.fileName = c.getAttribute("file");
                 if (!cd.fileName.isEmpty()) {
                     if (cd.chartName.isEmpty()) cd.chartName = cd.fileName;
+                    WindowItem it = new WindowItem();
+                    it.kind = cd.html ? "html" : "chart";
+                    it.chart = cd;
+                    it.label = prefix.isEmpty() ? cd.chartName : prefix + " · " + cd.chartName;
+                    w.items.add(it);
                     w.charts.add(cd);
                 }
+            } else if ("MapWidget".equals(t)) {
+                String mapName = widgetMapName(c);
+                if (!mapName.isEmpty()) {
+                    WindowItem it = new WindowItem();
+                    it.kind = "map";
+                    it.mapName = mapName;
+                    String lbl = widgetLabel(c);
+                    if (lbl.isEmpty()) lbl = mapName;
+                    it.label = prefix.isEmpty() ? lbl : prefix + " · " + lbl;
+                    w.items.add(it);
+                }
+            } else if ("WidgetMap".equals(t)) {
+                // Handled by its enclosing MapWidget, parsed as a MapDef separately by walk().
+            } else {
+                String lbl = widgetLabel(c);
+                String next = prefix;
+                boolean windowName = lbl.isEmpty() || lbl.equals(w.name) || lbl.equals(w.text);
+                if (!lbl.isEmpty() && !windowName) {
+                    next = prefix.isEmpty() ? lbl : prefix + " · " + lbl;
+                }
+                collectWindowItems(c, w, next);
             }
-            collectCharts(c, w);
         }
     }
 
@@ -2164,6 +2381,7 @@ public class VmodModule {
             md.launch = "true".equals(e.getAttribute("launch"));
             md.fileName = e.getAttribute("name");
             md.embedded = "WidgetMap".equals(tag);
+            md.allowMultiple = attrBool(e, "allowMultiple", false);
             md.viewsEnabled = attrBool(e, "ViewsEnabled", false);
             md.markMovedOption = attrStr(e, "markMoved", "Always");
             md.moveKey = attrStr(e, "moveKey", "");
@@ -2254,7 +2472,6 @@ public class VmodModule {
     private void parseMapChild(Element c, MapDef md, String group) {
             String tag = local(c);
             if ("BoardPicker".equals(tag)) {
-                Map<String, int[]> boardPos = new HashMap<>();
                 for (Element sc : children(c)) {
                     if (!"setup".equals(local(sc))) continue;
                     String setup = sc.getTextContent();
@@ -2269,10 +2486,14 @@ public class VmodModule {
                         boolean rev = np.size() > 1 && "rev".equals(np.get(1));
                         int col = sd.nextInt(0);
                         int row = sd.nextInt(0);
-                        if (!boardName.isEmpty()) boardPos.put(boardName, new int[]{col, row, rev ? 1 : 0});
+                        BoardPick pick = new BoardPick();
+                        pick.name = boardName;
+                        pick.reversed = rev;
+                        pick.col = col;
+                        pick.row = row;
+                        md.boardPickerSetup.add(pick);
                     }
                 }
-                int seq = 0;
                 for (Element b : children(c)) {
                     if (isBoardTag(local(b))) {
                         BoardDef bd = new BoardDef();
@@ -2286,18 +2507,8 @@ public class VmodModule {
                             bd.setupPieceWidth = parseIntAttr(attrStr(b, "PieceWidth", "100"), 100);
                             bd.setupPieceHeight = parseIntAttr(attrStr(b, "PieceHeight", "100"), 100);
                         }
-                        int[] pos = boardPos.get(bd.name);
-                        if (pos != null) {
-                            bd.col = pos[0];
-                            bd.row = pos[1];
-                            bd.reversed = pos[2] != 0;
-                        } else {
-                            bd.col = seq;
-                            bd.row = 0;
-                        }
-                        seq++;
                         parseBoardGrid(b, bd);
-                        md.boards.add(bd);
+                        md.possibleBoards.add(bd);
                     }
                 }
             } else if ("SetupStack".equals(tag)) {
@@ -3029,6 +3240,8 @@ public class VmodModule {
                     sp.pieceDef = def;
                     sp.deckId = "dp:" + md.name + ":" + Math.round(x) + ":" + Math.round(y) + ":"
                         + (loc == null ? "" : loc);
+                    sp.boardName = dp == null || dp.owningBoard == null ? "" : dp.owningBoard;
+                    sp.deckName = dp == null || dp.name == null ? "" : dp.name;
                     sp.deckFaceDown = dp != null && !"Never".equalsIgnoreCase(dp.faceDown)
                         && !"MenuDefaultUp".equalsIgnoreCase(dp.faceDown);
                     md.setupPieces.add(sp);

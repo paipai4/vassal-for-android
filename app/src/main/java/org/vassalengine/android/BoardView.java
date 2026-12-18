@@ -106,6 +106,8 @@ public class BoardView extends View {
         }
         default void onMapWindowTools(VmodModule.MapDef md) {
         }
+        default void onOpenHtmlChart(VmodModule.ChartDef chart) {
+        }
         default void onCustomOnlineCommand(String command) {
         }
         default void promptChoice(GPiece p, Trait t, String prompt, String current,
@@ -286,6 +288,62 @@ public class BoardView extends View {
     private float windowPieceStartX, windowPieceStartY;
     private float windowPieceOffX, windowPieceOffY;
     private String windowDragBefore;
+
+    /** Floating VASSAL ChartWindow: image/html charts plus embedded WidgetMap counter trays. */
+    private static class ChartWin {
+        VmodModule.ModuleWindowDef def;
+        final List<VmodModule.WindowItem> items = new ArrayList<>();
+        final RectF rect = new RectF();
+        final RectF contentRect = new RectF();
+        final RectF closeRect = new RectF();
+        final RectF zoomInRect = new RectF();
+        final RectF zoomOutRect = new RectF();
+        final RectF tabBarRect = new RectF();
+        final List<RectF> tabRects = new ArrayList<>();
+        final Map<Integer, float[]> transforms = new HashMap<>();
+        int active = 0;
+        float titleH;
+        float tabH;
+        float tabScrollX;
+        float totalTabWidth;
+        String bitmapKey = "";
+        int bitmapItem = -1;
+        int bitmapGen = 0;
+        Bitmap chartBitmap;
+        boolean chartLoading;
+    }
+    private static final int CW_NONE = 0;
+    private static final int CW_MOVE = 1;
+    private static final int CW_RESIZE = 2;
+    private static final int CW_CLOSE = 3;
+    private static final int CW_TAB = 4;
+    private static final int CW_CONTENT = 5;
+    private static final int CW_PIECE = 6;
+    private static final int CW_PINCH = 7;
+    private static final int CW_HTML = 8;
+    private static final int CW_ZOOM_IN = 9;
+    private static final int CW_ZOOM_OUT = 10;
+    private final List<ChartWin> chartWindows = new ArrayList<>();
+    private ChartWin activeChart;
+    private int cwMode = CW_NONE;
+    private int cwResizeEdges;
+    private final RectF cwStartRect = new RectF();
+    private float cwDownX, cwDownY;
+    private float cwGrabX, cwGrabY;
+    private float cwPanStartX, cwPanStartY, cwStartPanX, cwStartPanY;
+    private float cwTabStartScroll, cwTabDownX;
+    private int cwDownTab = -1;
+    private boolean cwTabDragged;
+    private GPiece cwDragPiece;
+    private VmodModule.MapDef cwDragMap;
+    private String cwDragBefore;
+    private float cwDragOffX, cwDragOffY;
+    private float cwDragStartX, cwDragStartY;
+    private boolean cwDragMoved;
+    private float cwPinchStartDist, cwPinchStartScale;
+    private float cwPinchWorldX, cwPinchWorldY;
+    private long cwLastTapTime;
+    private float cwLastTapX, cwLastTapY;
     private VmodModule.LosThreadDef losDef;
     private VmodModule.MapDef losMap;
     private boolean losActive, losVisible, losPersisting, losDragging;
@@ -738,7 +796,23 @@ public class BoardView extends View {
                     if (gp != null) {
                         px = gp[0];
                         py = gp[1];
+                    } else if (!sp.boardName.isEmpty()) {
+                        float[] bo = boardOriginFor(md, sp.boardName);
+                        px += bo[0];
+                        py += bo[1];
+                    } else {
+                        px += Math.max(0, md.edgeWidth);
+                        py += Math.max(0, md.edgeHeight);
                     }
+                } else if (sp.boardName != null && !sp.boardName.isEmpty()) {
+                    // SetupStack/DrawPile x,y are local to their owning board in VASSAL.
+                    float[] bo = boardOriginFor(md, sp.boardName);
+                    px += bo[0];
+                    py += bo[1];
+                } else {
+                    // SetupStack with no owning board is anchored at the map edge buffer.
+                    px += Math.max(0, md.edgeWidth);
+                    py += Math.max(0, md.edgeHeight);
                 }
                 GPiece p = new GPiece(module, sp.pieceDef, traits, px, py);
                 p.entryName = sp.entryName;
@@ -746,14 +820,24 @@ public class BoardView extends View {
                     p.vassalId = sp.deckId + ":" + (deckSeq++);
                     ContainerInfo c = restoreContainers.get(sp.deckId);
                     if (c == null) {
+                        VmodModule.DrawPileDef deckDef = null;
+                        if (sp.deckName != null && !sp.deckName.isEmpty()) {
+                            for (VmodModule.DrawPileDef d : module.drawPiles) {
+                                if (d != null && sp.deckName.equals(d.name)
+                                    && (d.mapName == null || d.mapName.isEmpty() || md.name.equals(d.mapName))) {
+                                    deckDef = d;
+                                    break;
+                                }
+                            }
+                        }
+                        if (deckDef == null) deckDef = findDrawPileConfig(md.name, sp.x, sp.y, null);
                         c = new ContainerInfo();
                         c.map = md.name;
                         c.x = px;
                         c.y = py;
                         c.deck = true;
                         c.faceDown = sp.deckFaceDown;
-                        VmodModule.DrawPileDef dp = findDrawPileConfig(md.name, c.x, c.y, null);
-                        if (dp != null) c.deckType = dp.deckType();
+                        c.deckType = deckDef != null ? deckDef.deckType() : "";
                         restoreContainers.put(sp.deckId, c);
                         onlineContainerDeck.put(sp.deckId, true);
                     }
@@ -823,6 +907,7 @@ public class BoardView extends View {
         clearExpansion();
         clearVlogReplay();
         mapWindows.clear();
+        closeAllChartWindows();
         activeWindowTouch = null;
         windowTouchMode = 0;
         windowDragPiece = null;
@@ -986,6 +1071,18 @@ public class BoardView extends View {
         }
     }
 
+    /** Recompute board geometry after a BoardPicker selection changes (keeps loaded pieces). */
+    public void refreshBoardLayout() {
+        if (module == null || map == null) return;
+        applyGeometry(map);
+        clearExpansion();
+        selected = null;
+        initialFitPending = true;
+        if (getWidth() > 0) fitToScreen();
+        invalidate();
+        if (listener != null) listener.onSelectionChanged(null);
+    }
+
     public void fitToScreen() {
         int w = getWidth();
         int h = getHeight();
@@ -1054,16 +1151,19 @@ public class BoardView extends View {
             heights[cols[i]][rows[i]] = sz[1];
         }
         float totalW = 0f, totalH = 0f;
+        float ox = Math.max(0, md.edgeWidth);
+        float oy = Math.max(0, md.edgeHeight);
         for (int i = 0; i < n; i++) {
             int col = cols[i], row = rows[i];
             float dx = 0f;
             for (int x = 0; x < col; x++) dx += widths[x][row];
             float dy = 0f;
             for (int y = 0; y < row; y++) dy += heights[col][y];
-            out[i][0] = dx;
-            out[i][1] = dy;
-            totalW = Math.max(totalW, dx + out[i][2]);
-            totalH = Math.max(totalH, dy + out[i][3]);
+            // VASSAL Map.setBoardBoundaries offsets every board by the map edge buffer.
+            out[i][0] = ox + dx;
+            out[i][1] = oy + dy;
+            totalW = Math.max(totalW, ox + dx + out[i][2]);
+            totalH = Math.max(totalH, oy + dy + out[i][3]);
         }
         if (totalOut != null) {
             totalOut[0] = totalW;
@@ -2301,6 +2401,8 @@ public class BoardView extends View {
 
     public void setMarkMovedPreference(boolean value) {
         markMovedPref = value;
+        if (module != null) module.showMarkMoved = value;
+        invalidate();
     }
 
     // ------------------------------------------------------------------
@@ -3065,7 +3167,8 @@ public class BoardView extends View {
             float bw = lay[bi][2], bh = lay[bi][3];
             if (bw <= 0f || bh <= 0f) continue;
             if (px >= bx - 1f && px <= bx + bw + 1f && py >= by - 1f && py <= by + bh + 1f) {
-                Bitmap bmp = module.images.get(bd.image);
+                // Terrain preview is small; never decode a full multi-megapixel board bitmap here.
+                Bitmap bmp = module.images.getScaled(bd.image, 1024, 1024);
                 if (bmp == null) return;
                 float scaleX = bmp.getWidth() / bw;
                 float scaleY = bmp.getHeight() / bh;
@@ -3490,6 +3593,998 @@ public class BoardView extends View {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Floating ChartWindow (charts with zoom/pan + embedded WidgetMap counter trays)
+    // ------------------------------------------------------------------
+
+    public boolean showChartWindow(VmodModule.ModuleWindowDef wd) {
+        if (wd == null || wd.items.isEmpty()) return false;
+        for (int i = 0; i < chartWindows.size(); i++) {
+            ChartWin ex = chartWindows.get(i);
+            if (ex.def == wd) {
+                bringChartToFront(ex);
+                activeChart = ex;
+                invalidate();
+                return true;
+            }
+        }
+        ChartWin cw = new ChartWin();
+        cw.def = wd;
+        cw.items.addAll(wd.items);
+        int vw = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int vh = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
+        float dens = getResources().getDisplayMetrics().density;
+        float w = vw > vh
+            ? Math.min(vw - 16f * dens, Math.max(300f * dens, vw * 0.58f))
+            : Math.min(vw - 16f * dens, Math.max(260f * dens, vw * 0.92f));
+        float h = vw > vh
+            ? Math.min(vh - 16f * dens, Math.max(220f * dens, vh * 0.82f))
+            : Math.min(vh - 16f * dens, Math.max(220f * dens, vh * 0.58f));
+        int idx = chartWindows.size();
+        float left = Math.max(4f * dens, (vw - w) / 2f + (idx % 3 - 1) * 14f * dens);
+        float top = Math.max(4f * dens, (vh - h) / 2f + (idx % 3 - 1) * 14f * dens);
+        cw.rect.set(left, top, left + w, top + h);
+        chartWindows.add(cw);
+        activeChart = cw;
+        setChartActiveItem(cw, 0);
+        invalidate();
+        addLog("[图表] 打开窗口：" + (!wd.text.isEmpty() ? wd.text : wd.name));
+        return true;
+    }
+
+    public boolean hasOpenChartWindows() {
+        return !chartWindows.isEmpty();
+    }
+
+    public void closeAllChartWindows() {
+        if (chartWindows.isEmpty()) return;
+        chartWindows.clear();
+        activeChart = null;
+        cwMode = CW_NONE;
+        cwDragPiece = null;
+        invalidate();
+    }
+
+    private void bringChartToFront(ChartWin cw) {
+        chartWindows.remove(cw);
+        chartWindows.add(cw);
+    }
+
+    private ChartWin chartWindowUnder(float x, float y) {
+        for (int i = chartWindows.size() - 1; i >= 0; i--) {
+            ChartWin cw = chartWindows.get(i);
+            computeChartLayout(cw);
+            if (cw.rect.contains(x, y)) return cw;
+        }
+        return null;
+    }
+
+    private void closeChartWindow(ChartWin cw) {
+        if (cw == null) return;
+        chartWindows.remove(cw);
+        if (activeChart == cw) {
+            activeChart = null;
+            cwMode = CW_NONE;
+            cwDragPiece = null;
+        }
+        if (selected != null) {
+            VmodModule.MapDef md = ownerMapFor(selected);
+            if (md != null) {
+                for (VmodModule.WindowItem it : cw.items) {
+                    if ("map".equals(it.kind) && md.name.equals(it.mapName)) {
+                        select(null);
+                        break;
+                    }
+                }
+            }
+        }
+        invalidate();
+    }
+
+    private void clampChartRect(ChartWin cw) {
+        int vw = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int vh = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
+        float dens = getResources().getDisplayMetrics().density;
+        float minW = Math.min(vw, 240f * dens);
+        float minH = Math.min(vh, 170f * dens);
+        float w = Math.max(minW, Math.min(vw, cw.rect.width()));
+        float h = Math.max(minH, Math.min(vh, cw.rect.height()));
+        float left = Math.max(0f, Math.min(vw - w, cw.rect.left));
+        float top = Math.max(0f, Math.min(vh - h, cw.rect.top));
+        cw.rect.set(left, top, left + w, top + h);
+    }
+
+    private void computeChartLayout(ChartWin cw) {
+        if (cw == null) return;
+        float dens = getResources().getDisplayMetrics().density;
+        cw.titleH = 30f * dens;
+        cw.tabH = cw.items.size() > 1 ? 28f * dens : 0f;
+        clampChartRect(cw);
+        float bw = 30f * dens;
+        cw.closeRect.set(cw.rect.right - bw, cw.rect.top, cw.rect.right, cw.rect.top + cw.titleH);
+        cw.zoomInRect.set(cw.closeRect.left - bw, cw.rect.top, cw.closeRect.left, cw.rect.top + cw.titleH);
+        cw.zoomOutRect.set(cw.zoomInRect.left - bw, cw.rect.top, cw.zoomInRect.left, cw.rect.top + cw.titleH);
+        cw.tabBarRect.set(cw.rect.left, cw.rect.top + cw.titleH, cw.rect.right,
+            cw.rect.top + cw.titleH + cw.tabH);
+        cw.contentRect.set(cw.rect.left + 1f, cw.tabBarRect.bottom + (cw.tabH > 0f ? 1f : 0f),
+            cw.rect.right - 1f, cw.rect.bottom - 1f);
+
+        cw.tabRects.clear();
+        if (cw.tabH > 0f) {
+            TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            tp.setTextSize(11f * dens);
+            float total = 4f * dens;
+            float[] widths = new float[cw.items.size()];
+            for (int i = 0; i < cw.items.size(); i++) {
+                String label = cw.items.get(i).label;
+                if (label == null || label.isEmpty()) label = "表 " + (i + 1);
+                widths[i] = Math.min(170f * dens, Math.max(64f * dens, tp.measureText(label) + 18f * dens));
+                total += widths[i] + 4f * dens;
+            }
+            cw.totalTabWidth = total;
+            float maxScroll = Math.max(0f, total - (cw.tabBarRect.width() - 4f * dens));
+            cw.tabScrollX = Math.max(0f, Math.min(maxScroll, cw.tabScrollX));
+            float x = cw.tabBarRect.left + 4f * dens - cw.tabScrollX;
+            for (int i = 0; i < cw.items.size(); i++) {
+                cw.tabRects.add(new RectF(x, cw.tabBarRect.top + 2f * dens,
+                    x + widths[i], cw.tabBarRect.bottom - 2f * dens));
+                x += widths[i] + 4f * dens;
+            }
+        }
+    }
+
+    private int chartTabAt(ChartWin cw, float x, float y) {
+        if (cw == null || cw.tabH <= 0f || !cw.tabBarRect.contains(x, y)) return -1;
+        for (int i = 0; i < cw.tabRects.size(); i++) {
+            if (cw.tabRects.get(i).contains(x, y)) return i;
+        }
+        return -1;
+    }
+
+    private void setChartActiveItem(ChartWin cw, int index) {
+        if (cw == null || index < 0 || index >= cw.items.size()) return;
+        cw.active = index;
+        VmodModule.WindowItem it = cw.items.get(index);
+        if ("map".equals(it.kind) && module != null) {
+            VmodModule.MapDef md = module.findMap(it.mapName);
+            if (md != null) piecesForMap(md);
+        } else if ("chart".equals(it.kind)) {
+            ensureChartBitmap(cw, it);
+        }
+        invalidate();
+    }
+
+    private float[] chartTransform(ChartWin cw, int index, boolean create) {
+        if (cw == null) return new float[]{1f, 0f, 0f};
+        float[] tr = cw.transforms.get(index);
+        if (tr != null) return tr;
+        if (!create) return null;
+        tr = chartFitTransform(cw, index);
+        cw.transforms.put(index, tr);
+        return tr;
+    }
+
+    private float[] chartFitTransform(ChartWin cw, int index) {
+        float dens = getResources().getDisplayMetrics().density;
+        float cwW = Math.max(1f, cw.contentRect.width());
+        float cwH = Math.max(1f, cw.contentRect.height());
+        float[] ws = chartItemWorldSize(cw, index, true);
+        float w = Math.max(1f, ws[0]);
+        float h = Math.max(1f, ws[1]);
+        float pad = 4f * dens;
+        float fit = Math.min((cwW - 2f * pad) / w, (cwH - 2f * pad) / h);
+        if (fit <= 0f || Float.isNaN(fit)) fit = 0.1f;
+        float panX = (cwW - w * fit) / 2f;
+        float panY = (cwH - h * fit) / 2f;
+        return new float[]{fit, panX, panY};
+    }
+
+    /** Returns {worldW, worldH} for a chart-window item. */
+    private float[] chartItemWorldSize(ChartWin cw, int index, boolean allowDecode) {
+        if (cw == null || index < 0 || index >= cw.items.size()) return new float[]{400f, 300f};
+        VmodModule.WindowItem it = cw.items.get(index);
+        if ("map".equals(it.kind)) {
+            VmodModule.MapDef md = module == null ? null : module.findMap(it.mapName);
+            if (md != null) {
+                float[] total = new float[2];
+                layoutBoards(md, total);
+                return new float[]{Math.max(1f, total[0]), Math.max(1f, total[1])};
+            }
+            return new float[]{500f, 400f};
+        }
+        if ("chart".equals(it.kind) && it.chart != null) {
+            int[] sz = module == null ? null : module.images.size(it.chart.fileName);
+            if (sz == null && cw.bitmapItem == index && cw.chartBitmap != null) {
+                sz = new int[]{cw.chartBitmap.getWidth(), cw.chartBitmap.getHeight()};
+            }
+            if (sz != null && sz[0] > 0 && sz[1] > 0) return new float[]{sz[0], sz[1]};
+        }
+        return new float[]{600f, 450f};
+    }
+
+    private void ensureChartBitmap(ChartWin cw, VmodModule.WindowItem it) {
+        if (cw == null || it == null || it.chart == null || module == null) return;
+        String name = it.chart.fileName;
+        if (name == null || name.isEmpty() || name.equals(cw.bitmapKey)) return;
+        cw.bitmapKey = name;
+        cw.bitmapItem = cw.active;
+        cw.chartLoading = true;
+        cw.chartBitmap = null;
+        final int gen = ++cw.bitmapGen;
+        final VmodModule mod = module;
+        int maxW = Math.max(256, Math.min(2048, getWidth() * 2));
+        int maxH = Math.max(256, Math.min(2048, getHeight() * 2));
+        new Thread(() -> {
+            Bitmap b = null;
+            try {
+                b = mod.images.getScaled(name, maxW, maxH);
+            } catch (Throwable ignored) {
+            }
+            final Bitmap fb = b;
+            post(() -> {
+                if (gen != cw.bitmapGen) return;
+                cw.chartLoading = false;
+                cw.chartBitmap = fb;
+                invalidate();
+            });
+        }, "chart-image-load").start();
+    }
+
+    private float[] chartScreenToWorld(ChartWin cw, float sx, float sy) {
+        float[] tr = chartTransform(cw, cw.active, true);
+        float s = Math.max(0.0001f, tr[0]);
+        return new float[]{
+            (sx - cw.contentRect.left - tr[1]) / s,
+            (sy - cw.contentRect.top - tr[2]) / s
+        };
+    }
+
+    private GPiece findChartPiece(VmodModule.MapDef md, float wx, float wy) {
+        if (md == null || module == null) return null;
+        List<GPiece> list = piecesForMap(md);
+        if (list == null) return null;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            GPiece p = list.get(i);
+            if (p == null || p.invisibleToMe() || !pieceLayerVisible(md, p)) continue;
+            if (p.contains(wx, wy)) return p;
+        }
+        return null;
+    }
+
+    private void applyChartZoom(ChartWin cw, float factor, float focusX, float focusY) {
+        if (cw == null || cw.items.isEmpty()) return;
+        float[] tr = chartTransform(cw, cw.active, true);
+        float[] fit = chartFitTransform(cw, cw.active);
+        float old = Math.max(0.0001f, tr[0]);
+        float ns = old * factor;
+        ns = Math.max(fit[0] * 0.25f, Math.min(fit[0] * 8f, ns));
+        float lx = focusX - cw.contentRect.left;
+        float ly = focusY - cw.contentRect.top;
+        float wx = (lx - tr[1]) / old;
+        float wy = (ly - tr[2]) / old;
+        tr[0] = ns;
+        tr[1] = lx - wx * ns;
+        tr[2] = ly - wy * ns;
+        cw.transforms.put(cw.active, tr);
+        invalidate();
+    }
+
+    private void drawChartWindows(Canvas canvas) {
+        if (chartWindows.isEmpty() || module == null) return;
+        float dens = getResources().getDisplayMetrics().density;
+        for (ChartWin cw : chartWindows) {
+            computeChartLayout(cw);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0x44000000);
+            RectF shadow = new RectF(cw.rect);
+            shadow.offset(3f * dens, 3f * dens);
+            canvas.drawRect(shadow, p);
+            p.setColor(0xFFFFFFFF);
+            canvas.drawRect(cw.rect, p);
+
+            drawChartWindowContent(canvas, cw);
+
+            // Title bar
+            RectF tb = new RectF(cw.rect.left, cw.rect.top, cw.rect.right, cw.rect.top + cw.titleH);
+            Paint tbg = new Paint();
+            tbg.setColor(0xFFE1E8F0);
+            canvas.drawRect(tb, tbg);
+            Paint sep = new Paint();
+            sep.setColor(0xFF9AA7B4);
+            canvas.drawLine(tb.left, tb.bottom, tb.right, tb.bottom, sep);
+
+            Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tp.setColor(0xFF1F2328);
+            tp.setTextSize(12f * dens);
+            tp.setTypeface(Typeface.DEFAULT_BOLD);
+            String title = cw.def.text == null || cw.def.text.isEmpty() ? cw.def.name : cw.def.text;
+            if (title == null) title = "图表";
+            canvas.save();
+            canvas.clipRect(cw.rect.left + 6f * dens, cw.rect.top,
+                Math.max(cw.rect.left + 6f * dens, cw.zoomOutRect.left - 4f * dens), tb.bottom);
+            Paint.FontMetrics fm = tp.getFontMetrics();
+            canvas.drawText(title, cw.rect.left + 8f * dens,
+                tb.top + (tb.height() - (fm.ascent + fm.descent)) / 2f, tp);
+            canvas.restore();
+
+            drawChartTitleButton(canvas, cw.zoomOutRect, "−", dens);
+            drawChartTitleButton(canvas, cw.zoomInRect, "+", dens);
+            drawChartTitleButton(canvas, cw.closeRect, "×", dens);
+
+            // Tab strip
+            if (cw.tabH > 0f) {
+                Paint tabBg = new Paint();
+                tabBg.setColor(0xFFF0F0F0);
+                canvas.drawRect(cw.tabBarRect, tabBg);
+                canvas.save();
+                canvas.clipRect(cw.tabBarRect);
+                for (int i = 0; i < cw.tabRects.size() && i < cw.items.size(); i++) {
+                    RectF r = cw.tabRects.get(i);
+                    boolean selected = i == cw.active;
+                    Paint rp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    rp.setColor(selected ? 0xFFFFFFFF : 0xFFD9D9D9);
+                    canvas.drawRoundRect(r, 3f * dens, 3f * dens, rp);
+                    Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    bp.setStyle(Paint.Style.STROKE);
+                    bp.setStrokeWidth(1f);
+                    bp.setColor(0xFF8A8A8A);
+                    canvas.drawRoundRect(r, 3f * dens, 3f * dens, bp);
+                    Paint textP = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    textP.setColor(0xFF1F2328);
+                    textP.setTextSize(11f * dens);
+                    if (selected) textP.setTypeface(Typeface.DEFAULT_BOLD);
+                    String label = cw.items.get(i).label;
+                    if (label == null || label.isEmpty()) label = "表 " + (i + 1);
+                    String fit = ellipsizeText(textP, label, Math.max(8f, r.width() - 10f * dens));
+                    float tx = r.left + (r.width() - textP.measureText(fit)) / 2f;
+                    Paint.FontMetrics tfm = textP.getFontMetrics();
+                    float ty = r.top + (r.height() - (tfm.ascent + tfm.descent)) / 2f;
+                    canvas.drawText(fit, tx, ty, textP);
+                }
+                canvas.restore();
+            }
+
+            Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+            border.setStyle(Paint.Style.STROKE);
+            border.setStrokeWidth(1.2f * dens);
+            border.setColor(0xFF4F5B66);
+            canvas.drawRect(cw.rect, border);
+
+            // Bottom-right resize grip
+            Paint grip = new Paint(Paint.ANTI_ALIAS_FLAG);
+            grip.setColor(0xFF7A8794);
+            grip.setStrokeWidth(1.4f * dens);
+            float gx = cw.rect.right - 4f * dens;
+            float gy = cw.rect.bottom - 4f * dens;
+            for (int i = 1; i <= 3; i++) {
+                canvas.drawLine(gx - i * 5f * dens, gy, gx, gy - i * 5f * dens, grip);
+            }
+        }
+    }
+
+    private void drawChartTitleButton(Canvas canvas, RectF r, String text, float dens) {
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(0xFFD2DAE2);
+        canvas.drawRoundRect(r, 4f * dens, 4f * dens, bg);
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(0xFF1F2328);
+        tp.setTextAlign(Paint.Align.CENTER);
+        tp.setTextSize("×".equals(text) ? 16f * dens : 15f * dens);
+        Paint.FontMetrics fm = tp.getFontMetrics();
+        canvas.drawText(text, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, tp);
+    }
+
+    private String ellipsizeText(Paint p, String text, float maxW) {
+        if (text == null) return "";
+        if (p.measureText(text) <= maxW) return text;
+        String ell = "…";
+        int n = text.length();
+        while (n > 1 && p.measureText(text.substring(0, n) + ell) > maxW) n--;
+        return text.substring(0, Math.max(0, n)) + ell;
+    }
+
+    private void drawChartWindowContent(Canvas canvas, ChartWin cw) {
+        if (cw.contentRect.width() <= 1f || cw.contentRect.height() <= 1f || cw.items.isEmpty()) return;
+        VmodModule.WindowItem it = cw.items.get(Math.max(0, Math.min(cw.active, cw.items.size() - 1)));
+        canvas.save();
+        canvas.clipRect(cw.contentRect);
+        Paint bg = new Paint();
+        bg.setColor(0xFFFFFFFF);
+        canvas.drawRect(cw.contentRect, bg);
+        float dens = getResources().getDisplayMetrics().density;
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(0xFF666666);
+        tp.setTextAlign(Paint.Align.CENTER);
+        tp.setTextSize(12f * dens);
+
+        if ("chart".equals(it.kind) && it.chart != null) {
+            ensureChartBitmap(cw, it);
+            float[] tr = chartTransform(cw, cw.active, true);
+            float[] ws = chartItemWorldSize(cw, cw.active, true);
+            Bitmap bmp = (cw.bitmapItem == cw.active) ? cw.chartBitmap : null;
+            if (bmp != null) {
+                float left = cw.contentRect.left + tr[1];
+                float top = cw.contentRect.top + tr[2];
+                RectF dst = new RectF(left, top, left + ws[0] * tr[0], top + ws[1] * tr[0]);
+                canvas.drawBitmap(bmp, null, dst, new Paint(Paint.FILTER_BITMAP_FLAG));
+            } else if (cw.chartLoading && cw.bitmapItem == cw.active) {
+                canvas.drawText("正在载入图表…", cw.contentRect.centerX(), cw.contentRect.centerY(), tp);
+            } else {
+                canvas.drawText("找不到图表图片：" + it.chart.fileName, cw.contentRect.centerX(),
+                    cw.contentRect.centerY(), tp);
+            }
+        } else if ("html".equals(it.kind)) {
+            canvas.drawText("HTML 图表", cw.contentRect.centerX(),
+                cw.contentRect.centerY() - 10f * dens, tp);
+            Paint hint = new Paint(tp);
+            hint.setTextSize(10f * dens);
+            canvas.drawText("点击打开", cw.contentRect.centerX(),
+                cw.contentRect.centerY() + 12f * dens, hint);
+        } else if ("map".equals(it.kind)) {
+            VmodModule.MapDef md = module.findMap(it.mapName);
+            if (md == null) {
+                canvas.drawText("找不到辅助地图：" + it.mapName, cw.contentRect.centerX(),
+                    cw.contentRect.centerY(), tp);
+            } else {
+                drawChartMapContent(canvas, cw, md);
+            }
+        }
+        canvas.restore();
+    }
+
+    private void drawChartMapContent(Canvas canvas, ChartWin cw, VmodModule.MapDef md) {
+        float[] tr = chartTransform(cw, cw.active, true);
+        float s = Math.max(0.0001f, tr[0]);
+        float[] total = new float[2];
+        float[][] lay = layoutBoards(md, total);
+        float worldW = Math.max(1f, total[0]);
+        float worldH = Math.max(1f, total[1]);
+        List<GPiece> list = piecesForMap(md);
+        canvas.save();
+        canvas.translate(cw.contentRect.left + tr[1], cw.contentRect.top + tr[2]);
+        canvas.scale(s, s);
+        Paint mapBg = new Paint();
+        mapBg.setColor(md.backgroundColor);
+        canvas.drawRect(0f, 0f, worldW, worldH, mapBg);
+        for (int bi = 0; bi < md.boards.size() && bi < lay.length; bi++) {
+            VmodModule.BoardDef bd = md.boards.get(bi);
+            float left = lay[bi][0], top = lay[bi][1];
+            float bw = lay[bi][2], bh = lay[bi][3];
+            if (bw <= 0f || bh <= 0f) continue;
+            Bitmap bmp = null;
+            if (bd.image != null && !bd.image.isEmpty() && module != null) {
+                int tw = (int) Math.max(1f, Math.min(2048f, Math.ceil(bw * s)));
+                int th = (int) Math.max(1f, Math.min(2048f, Math.ceil(bh * s)));
+                bmp = module.images.getScaled(bd.image, tw, th);
+            }
+            if (bmp != null) {
+                canvas.drawBitmap(bmp, null, new RectF(left, top, left + bw, top + bh), boardPaint);
+            } else {
+                Paint wp = new Paint();
+                wp.setColor(0xFFFFFFFF);
+                canvas.drawRect(left, top, left + bw, top + bh, wp);
+            }
+        }
+        if (list != null && !list.isEmpty()) {
+            int oldAlpha = piecePaint.getAlpha();
+            piecePaint.setAlpha(255);
+            List<GPiece> order = orderedPiecesForMap(md, list);
+            if (order != null) {
+                for (GPiece gp : order) {
+                    if (gp == null || !pieceLayerVisible(md, gp)) continue;
+                    gp.draw(canvas, piecePaint);
+                }
+            }
+            piecePaint.setAlpha(oldAlpha);
+            if (selected != null && list.contains(selected)) {
+                RectF r = selected.bounds();
+                float m = Math.max(1f, md.selectionThickness) / Math.max(0.05f, s);
+                r.inset(-m, -m);
+                Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                sp.setStyle(Paint.Style.STROKE);
+                sp.setStrokeWidth(Math.max(1f, md.selectionThickness + 0.5f) / Math.max(0.05f, s));
+                sp.setColor(md.selectionColor);
+                canvas.drawRoundRect(r, 6f / Math.max(0.05f, s), 6f / Math.max(0.05f, s), sp);
+            }
+        }
+        canvas.restore();
+    }
+
+    private float[] snapChartWorld(VmodModule.MapDef md, float wx, float wy) {
+        if (md == null) return new float[]{wx, wy};
+        float[] total = new float[2];
+        float[][] lay = layoutBoards(md, total);
+        for (int i = 0; i < md.boards.size() && i < lay.length; i++) {
+            VmodModule.BoardDef bd = md.boards.get(i);
+            float left = lay[i][0], top = lay[i][1];
+            float lx = wx - left, ly = wy - top;
+            for (GridArea z : bd.zones) {
+                if (z.hasGrid() && z.containsPoint(lx, ly)) {
+                    float[] s = GridSnap.snapArea(z, lx, ly);
+                    if (s != null) return new float[]{left + s[0], top + s[1]};
+                }
+            }
+        }
+        for (int i = 0; i < md.boards.size() && i < lay.length; i++) {
+            VmodModule.BoardDef bd = md.boards.get(i);
+            if (bd.backgroundGrid != null && bd.backgroundGrid.hasGrid()) {
+                float left = lay[i][0], top = lay[i][1];
+                float[] s = GridSnap.snapArea(bd.backgroundGrid, wx - left, wy - top);
+                if (s != null) return new float[]{left + s[0], top + s[1]};
+            }
+        }
+        return new float[]{wx, wy};
+    }
+
+    private void removeChartDeckMembership(GPiece p) {
+        if (p == null) return;
+        String cid = findDeckContainerId(p);
+        if (cid != null) {
+            ContainerInfo c = restoreContainers.get(cid);
+            if (c != null) c.children.remove(p.vassalId);
+        }
+    }
+
+    private List<GPiece> chartPieceList(VmodModule.MapDef md) {
+        if (md == null) return null;
+        if (md == map) return pieces;
+        return piecesForMap(md);
+    }
+
+    private void finishChartPieceMove(ChartWin cw, GPiece p) {
+        if (cw == null || p == null || cwDragMap == null) return;
+        boolean moved = Math.abs(p.x - cwDragStartX) > 0.01f || Math.abs(p.y - cwDragStartY) > 0.01f;
+        if (!moved) {
+            select(p);
+            if (listener != null) listener.onSelectionChanged(p);
+            return;
+        }
+        if (!p.ignoresGrid() && !cwDragMap.playerHand) {
+            float[] sn = snapChartWorld(cwDragMap, p.x, p.y);
+            p.x = sn[0];
+            p.y = sn[1];
+        }
+        removeChartDeckMembership(p);
+        if (shouldAutoMarkMoved(cwDragMap)) {
+            for (Trait t : p.traits) if ("markmoved".equals(t.kind)) t.hasMoved = true;
+        }
+        p.recordTrailMove(cwDragMap.name, cwDragStartX, cwDragStartY, cwDragMap.name);
+        applyMapMoveKey(cwDragMap, java.util.Collections.singletonList(p));
+        pruneExpandedStack();
+        lastMovedPieces.clear();
+        lastMovedPieces.add(p);
+        invalidate();
+        if (cwDragBefore != null) commitUndo(cwDragBefore);
+        select(p);
+        if (listener != null) listener.onSelectionChanged(p);
+    }
+
+    private void transferChartPiece(GPiece p, VmodModule.MapDef from, VmodModule.MapDef to,
+                                    float wx, float wy, String before) {
+        if (p == null || from == null || to == null) return;
+        if (from == to) {
+            finishChartPieceMove(activeChart, p);
+            return;
+        }
+        removeChartDeckMembership(p);
+        List<GPiece> fromList = chartPieceList(from);
+        if (fromList != null) fromList.remove(p);
+        if (to == map) {
+            if (pieces == null) pieces = new ArrayList<>();
+            if (!pieces.contains(p)) pieces.add(p);
+        } else {
+            List<GPiece> toList = piecesForMap(to);
+            if (toList != null && !toList.contains(p)) toList.add(p);
+        }
+        if (!p.ignoresGrid() && !to.playerHand) {
+            float[] sn = snapChartWorld(to, wx, wy);
+            wx = sn[0];
+            wy = sn[1];
+        }
+        p.x = wx;
+        p.y = wy;
+        if (shouldAutoMarkMoved(to)) {
+            for (Trait t : p.traits) if ("markmoved".equals(t.kind)) t.hasMoved = true;
+        }
+        p.recordTrailMove(from.name, cwDragStartX, cwDragStartY, to.name);
+        applyMapMoveKey(to, java.util.Collections.singletonList(p));
+        pruneExpandedStack();
+        lastMovedPieces.clear();
+        lastMovedPieces.add(p);
+        addLog("[地图] " + p.getName() + "：从「" + from.name + "」移至「" + to.name + "」");
+        invalidate();
+        if (before != null) commitUndo(before);
+        select(p);
+        if (listener != null) listener.onSelectionChanged(p);
+    }
+
+    private void revertChartPieceDrag() {
+        if (cwDragPiece != null && cwDragMoved) {
+            cwDragPiece.x = cwDragStartX;
+            cwDragPiece.y = cwDragStartY;
+            invalidate();
+        }
+        cwDragPiece = null;
+        cwDragMap = null;
+        cwDragBefore = null;
+        cwDragMoved = false;
+    }
+
+    private void clampChartPan(ChartWin cw) {
+        if (cw == null) return;
+        float[] tr = chartTransform(cw, cw.active, true);
+        float cwW = cw.contentRect.width();
+        float cwH = cw.contentRect.height();
+        float[] ws = chartItemWorldSize(cw, cw.active, false);
+        float sw = ws[0] * tr[0];
+        float sh = ws[1] * tr[0];
+        if (sw <= cwW) tr[1] = (cwW - sw) / 2f;
+        else tr[1] = Math.max(cwW - sw - 40f, Math.min(40f, tr[1]));
+        if (sh <= cwH) tr[2] = (cwH - sh) / 2f;
+        else tr[2] = Math.max(cwH - sh - 40f, Math.min(40f, tr[2]));
+    }
+
+    private boolean handleChartWindowTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        float dens = getResources().getDisplayMetrics().density;
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (module == null || chartWindows.isEmpty()) return false;
+            float x = event.getX(), y = event.getY();
+            ChartWin cw = null;
+            for (int i = chartWindows.size() - 1; i >= 0; i--) {
+                ChartWin cand = chartWindows.get(i);
+                computeChartLayout(cand);
+                if (cand.rect.contains(x, y)) {
+                    cw = cand;
+                    break;
+                }
+            }
+            if (cw == null) return false;
+            bringChartToFront(cw);
+            activeChart = cw;
+            cwDownX = x;
+            cwDownY = y;
+            cwStartRect.set(cw.rect);
+            cwMode = CW_NONE;
+            cwDragPiece = null;
+            cwDragMap = null;
+            cwDragBefore = null;
+            cwDragMoved = false;
+            cwDownTab = -1;
+            cwTabDragged = false;
+            if (cw.closeRect.contains(x, y)) {
+                cwMode = CW_CLOSE;
+                return true;
+            }
+            if (cw.zoomInRect.contains(x, y)) {
+                cwMode = CW_ZOOM_IN;
+                return true;
+            }
+            if (cw.zoomOutRect.contains(x, y)) {
+                cwMode = CW_ZOOM_OUT;
+                return true;
+            }
+            float edge = 12f * dens;
+            float topEdge = Math.max(4f * dens, edge * 0.45f);
+            boolean nearL = x <= cw.rect.left + edge;
+            boolean nearR = x >= cw.rect.right - edge;
+            boolean nearT = y <= cw.rect.top + topEdge;
+            boolean nearB = y >= cw.rect.bottom - edge;
+            if (nearL || nearR || nearT || nearB) {
+                cwMode = CW_RESIZE;
+                cwResizeEdges = (nearL ? 1 : 0) | (nearR ? 2 : 0) | (nearT ? 4 : 0) | (nearB ? 8 : 0);
+                return true;
+            }
+            if (y <= cw.rect.top + cw.titleH) {
+                cwMode = CW_MOVE;
+                cwGrabX = x - cw.rect.left;
+                cwGrabY = y - cw.rect.top;
+                return true;
+            }
+            int tab = chartTabAt(cw, x, y);
+            if (tab >= 0) {
+                cwMode = CW_TAB;
+                cwDownTab = tab;
+                cwTabDownX = x;
+                cwTabStartScroll = cw.tabScrollX;
+                return true;
+            }
+            if (!cw.contentRect.contains(x, y)) {
+                return true;
+            }
+            if (cw.items.isEmpty()) {
+                cwMode = CW_CONTENT;
+                return true;
+            }
+            VmodModule.WindowItem it = cw.items.get(cw.active);
+            if ("html".equals(it.kind)) {
+                cwMode = CW_HTML;
+                return true;
+            }
+            if ("chart".equals(it.kind)) {
+                cwMode = CW_CONTENT;
+                cwPanStartX = x;
+                cwPanStartY = y;
+                float[] tr = chartTransform(cw, cw.active, true);
+                cwStartPanX = tr[1];
+                cwStartPanY = tr[2];
+                return true;
+            }
+            if ("map".equals(it.kind)) {
+                VmodModule.MapDef md = module.findMap(it.mapName);
+                if (md != null) {
+                    float[] w = chartScreenToWorld(cw, x, y);
+                    GPiece p = findChartPiece(md, w[0], w[1]);
+                    if (p != null && p.canDrag(selected == p)) {
+                        cwMode = CW_PIECE;
+                        cwDragPiece = p;
+                        cwDragMap = md;
+                        cwDragOffX = w[0] - p.x;
+                        cwDragOffY = w[1] - p.y;
+                        cwDragStartX = p.x;
+                        cwDragStartY = p.y;
+                        return true;
+                    }
+                }
+                cwMode = CW_CONTENT;
+                cwPanStartX = x;
+                cwPanStartY = y;
+                float[] tr = chartTransform(cw, cw.active, true);
+                cwStartPanX = tr[1];
+                cwStartPanY = tr[2];
+                return true;
+            }
+            cwMode = CW_CONTENT;
+            return true;
+        }
+
+        if (activeChart == null) return false;
+        ChartWin cw = activeChart;
+        float x = event.getX();
+        float y = event.getY();
+
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+            if (cwMode == CW_CONTENT || cwMode == CW_PIECE) {
+                if (cwMode == CW_PIECE) revertChartPieceDrag();
+                float fx = (event.getX(0) + event.getX(1)) / 2f;
+                float fy = (event.getY(0) + event.getY(1)) / 2f;
+                float dx = event.getX(0) - event.getX(1);
+                float dy = event.getY(0) - event.getY(1);
+                cwPinchStartDist = Math.max(1f, (float) Math.hypot(dx, dy));
+                float[] tr = chartTransform(cw, cw.active, true);
+                cwPinchStartScale = Math.max(0.0001f, tr[0]);
+                cwPinchWorldX = (fx - cw.contentRect.left - tr[1]) / cwPinchStartScale;
+                cwPinchWorldY = (fy - cw.contentRect.top - tr[2]) / cwPinchStartScale;
+                cwMode = CW_PINCH;
+                return true;
+            }
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (cwMode == CW_MOVE) {
+                cw.rect.offsetTo(x - cwGrabX, y - cwGrabY);
+                clampChartRect(cw);
+                computeChartLayout(cw);
+                invalidate();
+                return true;
+            }
+            if (cwMode == CW_RESIZE) {
+                float left = cwStartRect.left, top = cwStartRect.top;
+                float right = cwStartRect.right, bottom = cwStartRect.bottom;
+                if ((cwResizeEdges & 1) != 0) left = Math.min(right - 120f * dens, x);
+                if ((cwResizeEdges & 2) != 0) right = Math.max(left + 120f * dens, x);
+                if ((cwResizeEdges & 4) != 0) top = Math.min(bottom - 90f * dens, y);
+                if ((cwResizeEdges & 8) != 0) bottom = Math.max(top + 90f * dens, y);
+                cw.rect.set(left, top, right, bottom);
+                clampChartRect(cw);
+                cw.transforms.clear();
+                computeChartLayout(cw);
+                invalidate();
+                return true;
+            }
+            if (cwMode == CW_TAB) {
+                float dx = x - cwTabDownX;
+                if (Math.abs(dx) > 6f * dens) cwTabDragged = true;
+                if (cwTabDragged) {
+                    float maxScroll = Math.max(0f, cw.totalTabWidth - (cw.tabBarRect.width() - 4f * dens));
+                    cw.tabScrollX = Math.max(0f, Math.min(maxScroll, cwTabStartScroll - dx));
+                    computeChartLayout(cw);
+                    invalidate();
+                }
+                return true;
+            }
+            if (cwMode == CW_PINCH) {
+                if (event.getPointerCount() >= 2) {
+                    float fx = (event.getX(0) + event.getX(1)) / 2f;
+                    float fy = (event.getY(0) + event.getY(1)) / 2f;
+                    float dx = event.getX(0) - event.getX(1);
+                    float dy = event.getY(0) - event.getY(1);
+                    float dist = Math.max(1f, (float) Math.hypot(dx, dy));
+                    float[] fit = chartFitTransform(cw, cw.active);
+                    float ns = cwPinchStartScale * (dist / cwPinchStartDist);
+                    ns = Math.max(fit[0] * 0.25f, Math.min(fit[0] * 8f, ns));
+                    float[] tr = chartTransform(cw, cw.active, true);
+                    tr[0] = ns;
+                    tr[1] = (fx - cw.contentRect.left) - cwPinchWorldX * ns;
+                    tr[2] = (fy - cw.contentRect.top) - cwPinchWorldY * ns;
+                    cw.transforms.put(cw.active, tr);
+                    invalidate();
+                }
+                return true;
+            }
+            if (cwMode == CW_CONTENT) {
+                float dx = x - cwPanStartX;
+                float dy = y - cwPanStartY;
+                if (Math.abs(dx) > 2f * dens || Math.abs(dy) > 2f * dens) {
+                    float[] tr = chartTransform(cw, cw.active, true);
+                    tr[1] = cwStartPanX + dx;
+                    tr[2] = cwStartPanY + dy;
+                    cw.transforms.put(cw.active, tr);
+                    invalidate();
+                }
+                return true;
+            }
+            if (cwMode == CW_PIECE && cwDragPiece != null) {
+                if (!cwDragMoved && Math.hypot(x - cwDownX, y - cwDownY) > 6f * dens) {
+                    cwDragMoved = true;
+                    cwDragBefore = snapshotState();
+                    select(cwDragPiece);
+                    if (listener != null) listener.onSelectionChanged(cwDragPiece);
+                }
+                if (cwDragMoved) {
+                    float[] w = chartScreenToWorld(cw, x, y);
+                    cwDragPiece.x = w[0] - cwDragOffX;
+                    cwDragPiece.y = w[1] - cwDragOffY;
+                    invalidate();
+                }
+                return true;
+            }
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_POINTER_UP) {
+            if (cwMode == CW_PINCH) {
+                cwMode = CW_CONTENT;
+                cwPanStartX = event.getX(0);
+                cwPanStartY = event.getY(0);
+                float[] tr = chartTransform(cw, cw.active, true);
+                cwStartPanX = tr[1];
+                cwStartPanY = tr[2];
+            }
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            int mode = cwMode;
+            cwMode = CW_NONE;
+            if (action == MotionEvent.ACTION_CANCEL) {
+                if (mode == CW_PIECE) revertChartPieceDrag();
+                return true;
+            }
+            if (mode == CW_CLOSE) {
+                if (cw.closeRect.contains(x, y)) closeChartWindow(cw);
+            } else if (mode == CW_ZOOM_IN || mode == CW_ZOOM_OUT) {
+                RectF r = mode == CW_ZOOM_IN ? cw.zoomInRect : cw.zoomOutRect;
+                if (r.contains(x, y)) {
+                    applyChartZoom(cw, mode == CW_ZOOM_IN ? 1.25f : 0.8f,
+                        cw.contentRect.centerX(), cw.contentRect.centerY());
+                }
+            } else if (mode == CW_MOVE || mode == CW_RESIZE) {
+                computeChartLayout(cw);
+                invalidate();
+            } else if (mode == CW_TAB) {
+                if (!cwTabDragged && cwDownTab >= 0 && cwDownTab < cw.items.size()) {
+                    setChartActiveItem(cw, cwDownTab);
+                    VmodModule.WindowItem it = cw.items.get(cw.active);
+                    if ("html".equals(it.kind) && listener != null) listener.onOpenHtmlChart(it.chart);
+                }
+            } else if (mode == CW_HTML) {
+                if (cw.contentRect.contains(x, y) && !cw.items.isEmpty()) {
+                    VmodModule.WindowItem it = cw.items.get(cw.active);
+                    if ("html".equals(it.kind) && listener != null) listener.onOpenHtmlChart(it.chart);
+                }
+            } else if (mode == CW_CONTENT) {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (now - cwLastTapTime <= 350L
+                    && Math.hypot(x - cwLastTapX, y - cwLastTapY) <= 32f * dens) {
+                    cw.transforms.remove(cw.active);
+                    cwLastTapTime = 0L;
+                } else {
+                    cwLastTapTime = now;
+                    cwLastTapX = x;
+                    cwLastTapY = y;
+                }
+                clampChartPan(cw);
+                invalidate();
+            } else if (mode == CW_PIECE && cwDragPiece != null) {
+                GPiece p = cwDragPiece;
+                if (!cwDragMoved) {
+                    select(p);
+                    if (listener != null) listener.onSelectionChanged(p);
+                    cwDragPiece = null;
+                    cwDragMap = null;
+                    cwDragBefore = null;
+                } else {
+                    boolean handled = false;
+                    // Drop onto a tab of any chart window (same window or another window).
+                    ChartWin tabWin = null;
+                    int tabIdx = -1;
+                    for (int i = chartWindows.size() - 1; i >= 0; i--) {
+                        ChartWin w = chartWindows.get(i);
+                        computeChartLayout(w);
+                        if (!w.rect.contains(x, y)) continue;
+                        int ti = chartTabAt(w, x, y);
+                        if (ti >= 0) {
+                            tabWin = w;
+                            tabIdx = ti;
+                            break;
+                        }
+                    }
+                    if (tabWin != null && tabIdx < tabWin.items.size()) {
+                        VmodModule.WindowItem toItem = tabWin.items.get(tabIdx);
+                        if ("map".equals(toItem.kind) && module != null) {
+                            VmodModule.MapDef toMd = module.findMap(toItem.mapName);
+                            if (toMd != null && toMd != cwDragMap) {
+                                float[] ws = chartItemWorldSize(tabWin, tabIdx, false);
+                                transferChartPiece(p, cwDragMap, toMd, ws[0] / 2f, ws[1] / 2f, cwDragBefore);
+                                bringChartToFront(tabWin);
+                                activeChart = tabWin;
+                                setChartActiveItem(tabWin, tabIdx);
+                                handled = true;
+                            }
+                        }
+                    }
+                    if (!handled) {
+                        ChartWin other = null;
+                        for (int i = chartWindows.size() - 1; i >= 0; i--) {
+                            ChartWin w = chartWindows.get(i);
+                            if (w == cw) continue;
+                            if (w.rect.contains(x, y)) {
+                                other = w;
+                                break;
+                            }
+                        }
+                        if (other != null) {
+                            computeChartLayout(other);
+                            VmodModule.WindowItem oit = other.items.isEmpty() ? null
+                                : other.items.get(other.active);
+                            if (oit != null && "map".equals(oit.kind) && module != null
+                                && other.contentRect.contains(x, y)) {
+                                VmodModule.MapDef toMd = module.findMap(oit.mapName);
+                                if (toMd != null && toMd != cwDragMap) {
+                                    float[] wpt = chartScreenToWorld(other, x, y);
+                                    transferChartPiece(p, cwDragMap, toMd, wpt[0], wpt[1], cwDragBefore);
+                                    bringChartToFront(other);
+                                    activeChart = other;
+                                    handled = true;
+                                }
+                            }
+                        } else if (!cw.rect.contains(x, y) && map != null && module != null
+                            && x >= 0f && y >= 0f && x <= getWidth() && y <= getHeight()) {
+                            float nx = screenToWorldX(x);
+                            float ny = screenToWorldY(y);
+                            transferChartPiece(p, cwDragMap, map, nx, ny, cwDragBefore);
+                            handled = true;
+                        } else if (cw.contentRect.contains(x, y)) {
+                            finishChartPieceMove(cw, p);
+                            handled = true;
+                        }
+                    }
+                    if (!handled) revertChartPieceDrag();
+                    cwDragPiece = null;
+                    cwDragMap = null;
+                    cwDragBefore = null;
+                    cwDragMoved = false;
+                    invalidate();
+                }
+            }
+            activeChart = cw;
+            return true;
+        }
+        return true;
+    }
+
     private boolean isWorldOnMap(float wx, float wy) {
         if (map == null || module == null) {
             return false;
@@ -3840,6 +4935,7 @@ public class BoardView extends View {
         drawFlares(canvas);
         drawFlightRange(canvas);
         drawMapHighlight(canvas);
+        drawChartWindows(canvas);
     }
 
     /** OCS DragHandlerReplace drag cursor number (flight range to nearest entrypoint). */
@@ -4032,6 +5128,9 @@ public class BoardView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         if (suspendDraw) {
             return false;
+        }
+        if (handleChartWindowTouch(event)) {
+            return true;
         }
         if (handleLosTouch(event)) {
             return true;
@@ -6803,10 +7902,15 @@ public class BoardView extends View {
         return boardOriginFor(md, boardName)[0];
     }
 
-    /** Board origin {x,y} in map world coordinates (0,0 when not found). */
+    /** Board origin {x,y} in map world coordinates (edge-buffer origin when not found). */
     private float[] boardOriginFor(VmodModule.MapDef md, String boardName) {
-        if (md == null || boardName == null || boardName.isEmpty()) {
+        if (md == null) {
             return new float[]{0f, 0f};
+        }
+        float ox = Math.max(0, md.edgeWidth);
+        float oy = Math.max(0, md.edgeHeight);
+        if (boardName == null || boardName.isEmpty()) {
+            return new float[]{ox, oy};
         }
         float[][] lay = layoutBoards(md, null);
         for (int i = 0; i < md.boards.size() && i < lay.length; i++) {
@@ -6814,7 +7918,7 @@ public class BoardView extends View {
                 return new float[]{lay[i][0], lay[i][1]};
             }
         }
-        return new float[]{0f, 0f};
+        return new float[]{ox, oy};
     }
 
     private void movePieceTo(GPiece p, String targetMapName, float nx, float ny) {
@@ -8273,6 +9377,7 @@ public class BoardView extends View {
         loadedMaps.clear();
         mapPieces.clear();
         mapWindows.clear();
+        closeAllChartWindows();
         activeWindowTouch = null;
         windowTouchMode = 0;
         windowDragPiece = null;
@@ -9194,6 +10299,7 @@ public class BoardView extends View {
         clearSavedStates();
         clearExpansion();
         closeAllMapWindows();
+        closeAllChartWindows();
         mapPieces.clear();
         loadedMaps.clear();
         restoreContainers.clear();
@@ -9486,6 +10592,7 @@ public class BoardView extends View {
         if (module == null) return;
         onlineMode = true;
         closeAllMapWindows();
+        closeAllChartWindows();
         clearExpansion();
         mapPieces.clear();
         loadedMaps.clear();
@@ -9724,6 +10831,7 @@ public class BoardView extends View {
         onlineMode = true;
         restoringOnline = true;
         closeAllMapWindows();
+        closeAllChartWindows();
         clearExpansion();
         mapPieces.clear();
         loadedMaps.clear();

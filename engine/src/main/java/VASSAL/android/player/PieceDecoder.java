@@ -105,11 +105,42 @@ public final class PieceDecoder {
                 stack.remove(pname);
             }
         } else {
-            out.add(parseTrait(typeToken, stateToken));
+            Trait parsed = parseTrait(typeToken, stateToken);
+            out.add(shareImmutableTrait(module, parsed));
         }
         if (innerType != null) {
             decodeChain(module, innerType, innerState, out, stack, depth + 1);
         }
+    }
+
+    /**
+     * Stateless decorators repeat thousands of times in large modules (e.g. OCS PlaceMarker /
+     * SubMenu traits). Sharing one immutable Trait instance per type string avoids hundreds of
+     * megabytes of duplicate field storage without changing runtime behaviour.
+     */
+    private static Trait shareImmutableTrait(VmodModule module, Trait t) {
+        if (module == null || t == null) return t;
+        String kind = t.kind;
+        if (!("placemark".equals(kind) || "replace".equals(kind) || "return".equals(kind)
+            || "delete".equals(kind) || "clone".equals(kind) || "submenu".equals(kind)
+            || "menuSeparator".equals(kind) || "cmt".equals(kind) || "locmsg".equals(kind)
+            || "globalkey".equals(kind) || "calcProp".equals(kind) || "immob".equals(kind))) {
+            return t;
+        }
+        // Kinds with lazily generated fallback key ids mutate t.keyId / t.placeKeyId /
+        // t.returnKeyId when a command has no configured key; only share those when explicit.
+        if ("delete".equals(kind) || "clone".equals(kind)) {
+            if (t.keyId == null || t.keyId.isEmpty()) return t;
+        } else if ("placemark".equals(kind) || "replace".equals(kind)) {
+            if (t.placeKeyId == null || t.placeKeyId.isEmpty()) return t;
+        } else if ("return".equals(kind)) {
+            if (t.returnKeyId == null || t.returnKeyId.isEmpty()) return t;
+        }
+        String key = t.typeToken == null ? "" : t.typeToken;
+        if (t.stateToken != null && !t.stateToken.isEmpty()) {
+            key = key + "\u0000" + t.stateToken;
+        }
+        return module.internSharedTrait(kind, key, t);
     }
 
     public static String kindOf(String typeToken) {

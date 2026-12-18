@@ -885,7 +885,15 @@ public class GPiece {
         if (!t.hasMoved) {
             return;
         }
-        Bitmap bmp = bitmap(t.movedIcon);
+        // VASSAL MovementMarkable.draw skips the marker when GlobalOptions.showMarkMoved is off.
+        if (module != null && !module.showMarkMoved) {
+            return;
+        }
+        String icon = t.movedIcon;
+        if (icon == null || icon.trim().isEmpty()) {
+            return;
+        }
+        Bitmap bmp = bitmap(icon);
         if (bmp == null) {
             return;
         }

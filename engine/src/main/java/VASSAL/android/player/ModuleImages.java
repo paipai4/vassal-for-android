@@ -23,23 +23,36 @@ public class ModuleImages {
     private final Map<String, ZipFile> keyZip = new HashMap<>();
     private final Map<String, String> keyEntry = new HashMap<>();
     private int nextArchiveId = 0;
-    private final Map<String, Bitmap> bitmaps = new ConcurrentHashMap<>();
     private final Map<String, int[]> sizes = new ConcurrentHashMap<>();
     private final Map<String, String> resolved = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> builtinSizes = new ConcurrentHashMap<>();
     private GpiModel gpi;
     private final ThreadLocal<java.util.HashSet<String>> gpiRendering =
         ThreadLocal.withInitial(java.util.HashSet::new);
     private final Map<String, BitmapRegionDecoder> decoders = new ConcurrentHashMap<>();
     private final Map<String, Boolean> failedDecoders = new ConcurrentHashMap<>();
+    private LruCache<String, Bitmap> bitmapCache;
     private LruCache<String, Bitmap> scaledCache;
     private LruCache<String, Bitmap> tileCache;
 
-    private LruCache<String, Bitmap> scaledCache() {
-        if (scaledCache == null) {
-            scaledCache = new LruCache<String, Bitmap>(64 * 1024 * 1024) {
+    private LruCache<String, Bitmap> bitmapCache() {
+        if (bitmapCache == null) {
+            bitmapCache = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
                 @Override
                 protected int sizeOf(String key, Bitmap value) {
-                    return value.getByteCount() / 1024;
+                    return value == null ? 0 : value.getByteCount() / 1024;
+                }
+            };
+        }
+        return bitmapCache;
+    }
+
+    private LruCache<String, Bitmap> scaledCache() {
+        if (scaledCache == null) {
+            scaledCache = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
+                @Override
+                protected int sizeOf(String key, Bitmap value) {
+                    return value == null ? 0 : value.getByteCount() / 1024;
                 }
             };
         }
@@ -48,10 +61,10 @@ public class ModuleImages {
 
     private LruCache<String, Bitmap> tileCache() {
         if (tileCache == null) {
-            tileCache = new LruCache<String, Bitmap>(32 * 1024 * 1024) {
+            tileCache = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
                 @Override
                 protected int sizeOf(String key, Bitmap value) {
-                    return value.getByteCount() / 1024;
+                    return value == null ? 0 : value.getByteCount() / 1024;
                 }
             };
         }
@@ -67,9 +80,12 @@ public class ModuleImages {
     }
 
     private void clearGpiCaches() {
-        java.util.Iterator<Map.Entry<String, Bitmap>> bi = bitmaps.entrySet().iterator();
-        while (bi.hasNext()) {
-            if (bi.next().getKey().startsWith("@gpi:")) bi.remove();
+        try {
+            for (Map.Entry<String, Bitmap> en : bitmapCache().snapshot().entrySet()) {
+                if (en.getKey().startsWith("@gpi:")) bitmapCache().remove(en.getKey());
+            }
+        } catch (Throwable ignored) {
+            if (bitmapCache != null) bitmapCache.evictAll();
         }
         java.util.Iterator<Map.Entry<String, int[]>> si = sizes.entrySet().iterator();
         while (si.hasNext()) {
@@ -81,7 +97,8 @@ public class ModuleImages {
         addArchive(zip);
         resolved.clear();
         sizes.clear();
-        bitmaps.clear();
+        builtinSizes.clear();
+        if (bitmapCache != null) bitmapCache.evictAll();
         decoders.clear();
         failedDecoders.clear();
         if (scaledCache != null) scaledCache.evictAll();
@@ -146,21 +163,45 @@ public class ModuleImages {
         return found;
     }
 
+    /** VASSAL built-in resources (e.g. /images/moved.gif) bundled in the engine jar. */
+    private static InputStream openBuiltinStream(String name) {
+        if (name == null) return null;
+        String n = name.trim().replace('\\', '/');
+        if (n.isEmpty()) return null;
+        String path;
+        if (n.startsWith("/")) path = n;
+        else if (n.startsWith("images/")) path = "/" + n;
+        else path = "/images/" + n;
+        InputStream in = ModuleImages.class.getResourceAsStream(path);
+        if (in == null && n.startsWith("/") && !n.startsWith("/images/")) {
+            in = ModuleImages.class.getResourceAsStream("/images/" + n.substring(1));
+        }
+        return in;
+    }
+
+    private static boolean hasBuiltin(String name) {
+        try (InputStream in = openBuiltinStream(name)) {
+            return in != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public boolean exists(String name) {
-        return resolve(name) != null;
+        return resolve(name) != null || hasBuiltin(name);
     }
 
     private Bitmap getGpiBitmap(String name) {
         if (gpi == null || name == null || gpi.isEmpty()) return null;
         String key = "@gpi:" + name;
-        Bitmap cached = bitmaps.get(key);
+        Bitmap cached = bitmapCache().get(key);
         if (cached != null) return cached;
         String guardKey = name.toLowerCase(Locale.ROOT);
         java.util.HashSet<String> guard = gpiRendering.get();
         if (!guard.add(guardKey)) return null;
         try {
             Bitmap b = gpi.render(name);
-            if (b != null) bitmaps.put(key, b);
+            if (b != null) bitmapCache().put(key, b);
             return b;
         } catch (Throwable t) {
             return null;
@@ -169,24 +210,56 @@ public class ModuleImages {
         }
     }
 
+    private Bitmap decodeStream(InputStream in, int sample) {
+        if (in == null) return null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = Math.max(1, sample);
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeStream(in, null, opts);
+        } catch (OutOfMemoryError oom) {
+            evictBitmapCaches();
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void evictBitmapCaches() {
+        if (bitmapCache != null) bitmapCache.evictAll();
+        if (scaledCache != null) scaledCache.evictAll();
+        if (tileCache != null) tileCache.evictAll();
+    }
+
     public Bitmap get(String name) {
         String entry = resolve(name);
         if (entry == null) {
-            return getGpiBitmap(name);
+            Bitmap b = getGpiBitmap(name);
+            if (b != null) return b;
+            if (!hasBuiltin(name)) return null;
+            String bkey = "@builtin:" + name;
+            Bitmap cached = bitmapCache().get(bkey);
+            if (cached != null) return cached;
+            Bitmap bmp = null;
+            try (InputStream in = openBuiltinStream(name)) {
+                bmp = decodeStream(in, 1);
+            } catch (Throwable ignored) {
+            }
+            if (bmp != null) bitmapCache().put(bkey, bmp);
+            return bmp;
         }
-        if (bitmaps.containsKey(entry)) {
-            return bitmaps.get(entry);
+        Bitmap cached = bitmapCache().get(entry);
+        if (cached != null) {
+            return cached;
         }
         Bitmap bmp = null;
         try (InputStream in = openByKey(entry)) {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            bmp = BitmapFactory.decodeStream(in, null, opts);
+            bmp = decodeStream(in, 1);
         } catch (Throwable t) {
             bmp = null;
         }
         if (bmp != null) {
-            bitmaps.put(entry, bmp);
+            bitmapCache().put(entry, bmp);
         }
         return bmp;
     }
@@ -204,6 +277,23 @@ public class ModuleImages {
                     sizes.put(key, sz);
                     return sz;
                 }
+            }
+            String bkey = "@builtin-size:" + name;
+            int[] bsz = sizes.get(bkey);
+            if (bsz != null) return bsz;
+            if (!hasBuiltin(name)) return null;
+            int[] out = new int[]{0, 0};
+            try (InputStream in = openBuiltinStream(name)) {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeStream(in, null, opts);
+                out[0] = opts.outWidth;
+                out[1] = opts.outHeight;
+            } catch (Throwable ignored) {
+            }
+            if (out[0] > 0 && out[1] > 0) {
+                sizes.put(bkey, out);
+                return out;
             }
             return null;
         }
@@ -306,6 +396,9 @@ public class ModuleImages {
                 tileCache().put(key, bmp);
             }
             return bmp;
+        } catch (OutOfMemoryError oom) {
+            evictBitmapCaches();
+            return null;
         } catch (Throwable t) {
             return null;
         }
@@ -318,6 +411,7 @@ public class ModuleImages {
     public Bitmap getScaled(String name, int maxW, int maxH) {
         if (resolve(name) == null) {
             Bitmap base = getGpiBitmap(name);
+            if (base == null && hasBuiltin(name)) base = get(name);
             if (base == null) return null;
             int mw = Math.max(1, maxW);
             int mh = Math.max(1, maxH);
@@ -325,7 +419,12 @@ public class ModuleImages {
             float sc = Math.min(mw / (float) base.getWidth(), mh / (float) base.getHeight());
             int w = Math.max(1, Math.round(base.getWidth() * sc));
             int h = Math.max(1, Math.round(base.getHeight() * sc));
-            return Bitmap.createScaledBitmap(base, w, h, true);
+            try {
+                return Bitmap.createScaledBitmap(base, w, h, true);
+            } catch (OutOfMemoryError oom) {
+                evictBitmapCaches();
+                return base;
+            }
         }
         int[] sz = size(name);
         if (sz == null || sz[0] <= 0 || sz[1] <= 0) {
@@ -347,14 +446,25 @@ public class ModuleImages {
     /** True when the image is already decoded and cached at full resolution. */
     public boolean isCached(String name) {
         String entry = resolve(name);
-        return entry != null && bitmaps.containsKey(entry);
+        if (entry != null) return bitmapCache().get(entry) != null;
+        return hasBuiltin(name) && bitmapCache().get("@builtin:" + name) != null;
     }
 
     /** Whole-image decode downsampled by a power-of-two sample size (for large boards when zoomed out). */
     public Bitmap getDownsampled(String name, int sample) {
         String entry = resolve(name);
         if (entry == null) {
-            return null;
+            if (!hasBuiltin(name)) return null;
+            String key = "@builtin:" + name + "|" + sample;
+            Bitmap cached = scaledCache().get(key);
+            if (cached != null) return cached;
+            Bitmap bmp = null;
+            try (InputStream in = openBuiltinStream(name)) {
+                bmp = decodeStream(in, sample);
+            } catch (Throwable ignored) {
+            }
+            if (bmp != null) scaledCache().put(key, bmp);
+            return bmp;
         }
         String key = entry + "|" + sample;
         Bitmap cached = scaledCache().get(key);
@@ -363,10 +473,7 @@ public class ModuleImages {
         }
         Bitmap bmp = null;
         try (InputStream in = openByKey(entry)) {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = Math.max(1, sample);
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            bmp = BitmapFactory.decodeStream(in, null, opts);
+            bmp = decodeStream(in, sample);
         } catch (Throwable t) {
             bmp = null;
         }
@@ -379,5 +486,6 @@ public class ModuleImages {
     public void recycleCache() {
         if (tileCache != null) tileCache.evictAll();
         if (scaledCache != null) scaledCache.evictAll();
+        if (bitmapCache != null) bitmapCache.evictAll();
     }
 }

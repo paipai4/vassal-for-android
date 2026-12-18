@@ -63,13 +63,14 @@ public final class VsavLoader {
     public static Result load(VmodModule module, byte[] vsavBytes) {
         Result result = new Result();
         try {
-            byte[] savedGame = extractSavedGame(vsavBytes);
-            if (savedGame == null) {
+            String text = readSavedGameText(vsavBytes);
+            if (text == null) {
                 result.error = "未找到 savedGame 条目";
                 return result;
             }
-            String text = deobfuscate(savedGame);
             List<String> commands = splitCommands(text);
+            text = null;
+            // Drop references to command strings once records are built where possible.
 
             for (String cmd : commands) {
                 if (cmd == null) {
@@ -148,6 +149,7 @@ public final class VsavLoader {
                     recs.remove(cmd.substring(2));
                 }
             }
+            commands.clear();
 
             // Resolve piece locations from stacks/decks, explicit moves, or BasicPiece state.
             Map<String, ContainerRec> childToContainer = new LinkedHashMap<>();
@@ -295,9 +297,107 @@ public final class VsavLoader {
 
     /** Extract and deobfuscate the savedGame text entry from a .vsav/.vlog zip. */
     public static String extractSavedGameText(byte[] archiveBytes) throws Exception {
-        byte[] sg = extractSavedGame(archiveBytes);
-        if (sg == null) throw new java.io.IOException("未找到 savedGame 条目");
-        return deobfuscate(sg);
+        return readSavedGameText(archiveBytes);
+    }
+
+    private static final class ByteBuf {
+        byte[] a = new byte[65536];
+        int n;
+        void add(int b) {
+            if (n == a.length) {
+                int cap = Math.min(Integer.MAX_VALUE - 16, a.length * 2);
+                a = java.util.Arrays.copyOf(a, cap);
+            }
+            a[n++] = (byte) b;
+        }
+        void add(byte[] b, int off, int len) {
+            if (n + len > a.length) {
+                int cap = a.length;
+                while (cap < n + len) cap = Math.min(Integer.MAX_VALUE - 16, cap * 2);
+                a = java.util.Arrays.copyOf(a, cap);
+            }
+            System.arraycopy(b, off, a, n, len);
+            n += len;
+        }
+        String utf8() {
+            return new String(a, 0, n, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static int hexVal(int b) {
+        if (b >= '0' && b <= '9') return b - '0';
+        if (b >= 'a' && b <= 'f') return b - 'a' + 10;
+        if (b >= 'A' && b <= 'F') return b - 'A' + 10;
+        return -1;
+    }
+
+    /**
+     * Stream the savedGame entry directly from the .vsav zip, decoding legacy !VCSK hex or XZ
+     * without materialising the full ~43MB intermediate byte[] and hex String.
+     */
+    private static String readSavedGameText(byte[] vsav) throws Exception {
+        try (java.util.zip.ZipInputStream zin =
+                 new java.util.zip.ZipInputStream(new ByteArrayInputStream(vsav))) {
+            java.util.zip.ZipEntry e;
+            while ((e = zin.getNextEntry()) != null) {
+                if (!"savedGame".equals(e.getName())) continue;
+                java.io.BufferedInputStream bin = new java.io.BufferedInputStream(zin, 65536);
+                bin.mark(8);
+                byte[] hdr = new byte[6];
+                int hn = 0;
+                while (hn < hdr.length) {
+                    int r = bin.read(hdr, hn, hdr.length - hn);
+                    if (r <= 0) break;
+                    hn += r;
+                }
+                bin.reset();
+                if (hn >= 5 && hdr[0] == '!' && hdr[1] == 'V' && hdr[2] == 'C' && hdr[3] == 'S' && hdr[4] == 'K') {
+                    byte[] skip = new byte[5];
+                    readFully(bin, skip, 5);
+                    byte[] k2 = new byte[2];
+                    readFully(bin, k2, 2);
+                    int key = (hexVal(k2[0]) << 4) | hexVal(k2[1]);
+                    ByteBuf out = new ByteBuf();
+                    int hi = -1;
+                    int b;
+                    while ((b = bin.read()) != -1) {
+                        int v = hexVal(b);
+                        if (v < 0) continue;
+                        if (hi < 0) hi = v;
+                        else {
+                            out.add(((hi << 4) | v) ^ key);
+                            hi = -1;
+                        }
+                    }
+                    return out.utf8();
+                }
+                if (hn >= 6 && (hdr[0] & 0xFF) == 0xFD && hdr[1] == '7' && hdr[2] == 'z'
+                    && hdr[3] == 'X' && hdr[4] == 'Z' && hdr[5] == 0) {
+                    try (InputStream in = new XZInputStream(bin)) {
+                        ByteBuf out = new ByteBuf();
+                        byte[] buf = new byte[65536];
+                        int r;
+                        while ((r = in.read(buf)) > 0) out.add(buf, 0, r);
+                        return out.utf8();
+                    }
+                }
+                byte[] buf = new byte[65536];
+                ByteBuf out = new ByteBuf();
+                int r;
+                while ((r = bin.read(buf)) > 0) out.add(buf, 0, r);
+                return out.utf8();
+            }
+        }
+        return null;
+    }
+
+    private static void readFully(InputStream in, byte[] b, int len) throws Exception {
+        int off = 0;
+        while (off < len) {
+            int r = in.read(b, off, len - off);
+            if (r < 0) throw new java.io.EOFException();
+            off += r;
+        }
     }
 
     private static byte[] extractSavedGame(byte[] vsav) throws Exception {

@@ -8,6 +8,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -127,6 +128,48 @@ public final class StartSetupScreen {
         buttons.add(rb);
         kinds.add(kind);
         setups.add(ps);
+    }
+
+    private static final class BoardChoiceUI {
+        final VmodModule.MapDef map;
+        final List<VmodModule.BoardDef> possible;
+        final List<RadioButton> radios = new ArrayList<>();
+        final List<CheckBox> checks = new ArrayList<>();
+
+        BoardChoiceUI(VmodModule.MapDef map) {
+            this.map = map;
+            this.possible = map == null ? new ArrayList<>() : map.possibleBoards;
+        }
+
+        List<VmodModule.BoardDef> selected() {
+            List<VmodModule.BoardDef> out = new ArrayList<>();
+            if (!checks.isEmpty()) {
+                for (int i = 0; i < checks.size() && i < possible.size(); i++) {
+                    if (checks.get(i).isChecked()) out.add(possible.get(i));
+                }
+            } else {
+                for (int i = 0; i < radios.size() && i < possible.size(); i++) {
+                    if (radios.get(i).isChecked()) {
+                        out.add(possible.get(i));
+                        break;
+                    }
+                }
+            }
+            return out;
+        }
+    }
+
+    private static boolean applyBoardChoices(Activity activity, VmodModule module,
+                                             List<BoardChoiceUI> choices) {
+        for (BoardChoiceUI ui : choices) {
+            List<VmodModule.BoardDef> sel = ui.selected();
+            if (sel.isEmpty()) {
+                Toast.makeText(activity, "请选择棋盘", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            module.applyBoardSelection(ui.map, sel);
+        }
+        return true;
     }
 
     public static FrameLayout show(final Activity activity, final VmodModule module,
@@ -299,6 +342,70 @@ public final class StartSetupScreen {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
+        final List<BoardChoiceUI> boardChoices = new ArrayList<>();
+        final List<VmodModule.MapDef> selectableBoards = module.boardSelectionMaps();
+        if (!selectableBoards.isEmpty()) {
+            body.addView(divider(activity));
+            body.addView(sectionTitle(activity, selectableBoards.size() > 1 ? "棋盘选择" : "棋盘选择"));
+            for (VmodModule.MapDef md : selectableBoards) {
+                if (selectableBoards.size() > 1 && md.name != null && !md.name.isEmpty()) {
+                    TextView mapLabel = new TextView(activity);
+                    mapLabel.setText(md.name + (md.allowMultiple ? "（可多选）" : ""));
+                    mapLabel.setTextColor(0xFF444444);
+                    mapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    mapLabel.setPadding(0, dp(activity, 4), 0, dp(activity, 1));
+                    body.addView(mapLabel);
+                } else if (md.allowMultiple) {
+                    TextView hint = new TextView(activity);
+                    hint.setText("可多选，按列表顺序从左到右拼接");
+                    hint.setTextColor(0xFF555555);
+                    hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                    hint.setPadding(0, dp(activity, 2), 0, dp(activity, 2));
+                    body.addView(hint);
+                }
+                BoardChoiceUI ui = new BoardChoiceUI(md);
+                boardChoices.add(ui);
+                if (md.allowMultiple) {
+                    for (int i = 0; i < ui.possible.size(); i++) {
+                        VmodModule.BoardDef bd = ui.possible.get(i);
+                        CheckBox cb = new CheckBox(activity);
+                        VassalUi.styleCheckBox(cb);
+                        cb.setText(bd == null || bd.name == null || bd.name.isEmpty()
+                            ? ("棋盘 " + (i + 1)) : bd.name);
+                        cb.setTextColor(VassalUi.TEXT_DARK);
+                        cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                        cb.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
+                        cb.setMinHeight(dp(activity, 34));
+                        cb.setChecked(i == 0);
+                        ui.checks.add(cb);
+                        body.addView(cb, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    }
+                } else {
+                    RadioGroup group = new RadioGroup(activity);
+                    group.setOrientation(LinearLayout.VERTICAL);
+                    for (int i = 0; i < ui.possible.size(); i++) {
+                        VmodModule.BoardDef bd = ui.possible.get(i);
+                        RadioButton rb = new RadioButton(activity);
+                        VassalUi.styleRadioButton(rb);
+                        rb.setId(View.generateViewId());
+                        rb.setText(bd == null || bd.name == null || bd.name.isEmpty()
+                            ? ("棋盘 " + (i + 1)) : bd.name);
+                        rb.setTextColor(VassalUi.TEXT_DARK);
+                        rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                        rb.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
+                        rb.setMinHeight(dp(activity, 34));
+                        group.addView(rb, new RadioGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                        ui.radios.add(rb);
+                        if (i == 0) group.check(rb.getId());
+                    }
+                    body.addView(group, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+            }
+        }
+
         body.addView(sectionTitle(activity, "开局 / 配置"));
         final RadioGroup setupGroup = new RadioGroup(activity);
         setupGroup.setOrientation(LinearLayout.VERTICAL);
@@ -356,6 +463,7 @@ public final class StartSetupScreen {
         backBtn.setOnClickListener(v -> listener.onCancel());
         Button loadBtn = makeButton(activity, "载入 .vsav 存档…");
         loadBtn.setOnClickListener(v -> {
+            if (!applyBoardChoices(activity, module, boardChoices)) return;
             String pname = nameEdit.getText().toString().trim();
             if (pname.isEmpty()) {
                 pname = "玩家";
@@ -373,6 +481,7 @@ public final class StartSetupScreen {
         startBtn.setTypeface(Typeface.DEFAULT_BOLD);
         startBtn.setTextColor(VassalUi.ACCENT);
         startBtn.setOnClickListener(v -> {
+            if (!applyBoardChoices(activity, module, boardChoices)) return;
             String pname = nameEdit.getText().toString().trim();
             if (pname.isEmpty()) {
                 Toast.makeText(activity, "请输入玩家姓名", Toast.LENGTH_SHORT).show();

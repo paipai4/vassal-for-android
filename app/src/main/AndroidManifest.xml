@@ -5,6 +5,7 @@
 
     <application
         android:allowBackup="false"
+        android:largeHeap="true"
         android:icon="@drawable/ic_vassal"
         android:label="VASSAL for Android"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

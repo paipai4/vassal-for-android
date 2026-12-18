@@ -270,10 +270,16 @@ public class GameActivity extends Activity implements BoardView.Listener {
             }
             int w = getResources().getDisplayMetrics().widthPixels;
             int h = getResources().getDisplayMetrics().heightPixels;
+            final long imageBudget = 16L * 1024 * 1024;
+            long imageBudgetUsed = 0;
             for (String n : names) {
                 if (n == null || n.trim().isEmpty()) continue;
                 try {
-                    m.images.get(n);
+                    int[] sz = m.images.size(n);
+                    long est = sz != null ? (long) sz[0] * sz[1] * 4L : 64L * 1024;
+                    if (imageBudgetUsed + est > imageBudget) continue;
+                    android.graphics.Bitmap bm = m.images.get(n);
+                    if (bm != null) imageBudgetUsed += bm.getByteCount();
                 } catch (Throwable ignored) {
                 }
             }
@@ -396,6 +402,9 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         @Override public void onMapWindowTools(final VmodModule.MapDef md) {
             submit(() -> target.onMapWindowTools(md));
+        }
+        @Override public void onOpenHtmlChart(final VmodModule.ChartDef chart) {
+            submit(() -> target.onOpenHtmlChart(chart));
         }
         @Override public void onCustomOnlineCommand(final String command) {
             submit(() -> target.onCustomOnlineCommand(command));
@@ -2456,6 +2465,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
                         .putString("side_" + moduleKey, side).apply();
                     if (boardView != null) {
                         boardView.setLocalPlayer(playerName, side);
+                        boardView.refreshBoardLayout();
                     }
                     dismissStartSetup();
                     String info = "[系统] 开始游戏：" + label + " · 玩家 " + playerName
@@ -2673,21 +2683,31 @@ public class GameActivity extends Activity implements BoardView.Listener {
 
     private void loadVsavFromModule(final VmodModule.PredefinedSetupDef ps) {
         new Thread(() -> {
-            byte[] data = module.readBytes(ps.file);
-            if (data == null) {
-                ui.post(() -> toast("找不到预置文件：" + ps.file));
-                return;
-            }
-            final VsavLoader.Result res = VsavLoader.load(module, data);
-            ui.post(() -> {
-                if (res.loaded && boardView.loadExternalGame(res.piecesByMap, res.containers, res.turnStates, res.clockCommands, ps.name) > 0) {
-                    boardView.runStartupCommands();
-                    refreshChat();
-                } else {
-                    toast("载入预置开局失败：" + (res.error.isEmpty() ? "无棋子" : res.error));
+            try {
+                byte[] data = module.readBytes(ps.file);
+                if (data == null) {
+                    ui.post(() -> toast("找不到预置文件：" + ps.file));
+                    return;
                 }
-            });
-        }).start();
+                final VsavLoader.Result res = VsavLoader.load(module, data);
+                ui.post(() -> {
+                    try {
+                        if (res.loaded && boardView.loadExternalGame(res.piecesByMap, res.containers, res.turnStates, res.clockCommands, ps.name) > 0) {
+                            boardView.runStartupCommands();
+                            refreshChat();
+                        } else {
+                            toast("载入预置开局失败：" + (res.error.isEmpty() ? "无棋子" : res.error));
+                        }
+                    } catch (Throwable t) {
+                        Log.e(TAG, "apply predefined setup failed", t);
+                        toast("载入预置开局失败：" + t);
+                    }
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "read predefined setup failed", t);
+                ui.post(() -> toast("载入预置开局失败：" + t));
+            }
+        }, "vassal-load-predef").start();
     }
 
     private void saveGameToLibrary() {
@@ -3996,6 +4016,12 @@ public class GameActivity extends Activity implements BoardView.Listener {
     }
 
     @Override
+    public void onOpenHtmlChart(final VmodModule.ChartDef cd) {
+        if (cd == null) return;
+        runOnUiThread(() -> showHtmlChart(cd));
+    }
+
+    @Override
     public void onMapWindowTools(final VmodModule.MapDef md) {
         if (md == null || module == null) return;
         final List<String> labels = new ArrayList<>();
@@ -4439,7 +4465,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         char nl = 10;
         StringBuilder sb = new StringBuilder();
-        sb.append("VASSAL for Android 0.1.3").append(nl);
+        sb.append("VASSAL for Android 0.1.4").append(nl);
         if (module != null) {
             sb.append("模块：").append(module.name).append(nl);
             sb.append("版本：").append(module.version).append(nl);
@@ -5615,7 +5641,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         for (final VmodModule.ModuleWindowDef wd : module.windows) {
             boolean notes = "NotesWindow".equals(wd.type);
-            if (!notes && wd.charts.isEmpty()) {
+            if (!notes && wd.items.isEmpty() && wd.charts.isEmpty()) {
                 continue;
             }
             String label = wd.text == null ? "" : wd.text;
@@ -6992,35 +7018,10 @@ public class GameActivity extends Activity implements BoardView.Listener {
     }
 
     private void showModuleWindow(final VmodModule.ModuleWindowDef wd) {
-        ensureModuleWindowPanel();
-        if (moduleWindowPanel == null) {
-            return;
+        if (boardView == null) return;
+        if (boardView.showChartWindow(wd)) {
+            if (moduleWindowPanel != null) moduleWindowPanel.setVisibility(View.GONE);
         }
-        String title = !wd.text.isEmpty() ? wd.text : wd.name;
-        moduleWindowTitle.setText(title);
-        moduleWindowTabs.removeAllViews();
-        for (int i = 0; i < wd.charts.size(); i++) {
-            final VmodModule.ChartDef cd = wd.charts.get(i);
-            Button tab = mkToolbarButton(0, cd.chartName.isEmpty() ? ("表 " + (i + 1)) : cd.chartName, v -> showChart(cd));
-            moduleWindowTabs.addView(tab);
-        }
-        if (!wd.charts.isEmpty()) {
-            showChart(wd.charts.get(0));
-        }
-        if (mapArea.getWidth() > 0 && mapArea.getHeight() > 0) {
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) moduleWindowPanel.getLayoutParams();
-            if (isLandscape()) {
-                lp.width = (int) (mapArea.getWidth() * 0.56f);
-                lp.height = (int) (mapArea.getHeight() * 0.86f);
-            } else {
-                lp.width = (int) (mapArea.getWidth() * 0.94f);
-                lp.height = (int) (mapArea.getHeight() * 0.78f);
-            }
-            lp.gravity = Gravity.CENTER;
-            moduleWindowPanel.setLayoutParams(lp);
-        }
-        moduleWindowPanel.setVisibility(View.VISIBLE);
-        setActionBarVisible(false);
     }
 
     private void showChart(final VmodModule.ChartDef cd) {
