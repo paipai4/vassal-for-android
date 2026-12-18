@@ -994,9 +994,10 @@ public class BoardView extends View {
                     for (int bi = 0; bi < md.boards.size() && bi < lay.length; bi++) {
                         VmodModule.BoardDef bd = md.boards.get(bi);
                         float bx = lay[bi][0], by = lay[bi][1];
-                        float lx = piece.x - bx, ly = piece.y - by;
+                        float bw = lay[bi][2], bh = lay[bi][3];
+                        float[] gl = boardWorldToGrid(bd, bx, by, bw, bh, piece.x, piece.y);
                         for (VmodModule.ZoneInfo zi : bd.zoneInfos) {
-                            if (zi != null && zi.path != null && GridSnap.pointInPolygon(zi.path, lx, ly)
+                            if (zi != null && zi.path != null && GridSnap.pointInPolygon(zi.path, gl[0], gl[1])
                                 && zi.name != null && !zi.name.isEmpty()) {
                                 return zi.name;
                             }
@@ -1020,8 +1021,10 @@ public class BoardView extends View {
                         float bx = lay[bi][0], by = lay[bi][1], bw = lay[bi][2], bh = lay[bi][3];
                         if (bw <= 0f || bh <= 0f) continue;
                         if (x1 < bx || x1 > bx + bw || y1 < by || y1 > by + bh) continue;
-                        float lx1 = x1 - bx, ly1 = y1 - by;
-                        float lx2 = x2 - bx, ly2 = y2 - by;
+                        float[] g1 = boardWorldToGrid(bd, bx, by, bw, bh, x1, y1);
+                        float[] g2 = boardWorldToGrid(bd, bx, by, bw, bh, x2, y2);
+                        float lx1 = g1[0], ly1 = g1[1];
+                        float lx2 = g2[0], ly2 = g2[1];
                         GridArea g = null;
                         if (bd.zones != null) {
                             for (GridArea zg : bd.zones) {
@@ -1132,6 +1135,49 @@ public class BoardView extends View {
         if (w <= 0f && bd.width > 0) w = bd.width;
         if (h <= 0f && bd.height > 0) h = bd.height;
         return new float[]{w, h};
+    }
+
+    private static boolean isBoardReversed(VmodModule.BoardDef bd) {
+        return bd != null && bd.reversed;
+    }
+
+    /** Board-local displayed coords -> un-reversed grid/image coords (VASSAL Board.localCoordinates). */
+    private static float[] boardLocalToGrid(VmodModule.BoardDef bd, float lx, float ly, float bw, float bh) {
+        if (isBoardReversed(bd) && bw > 0f && bh > 0f) {
+            return new float[]{bw - lx, bh - ly};
+        }
+        return new float[]{lx, ly};
+    }
+
+    /** Grid/image coords -> board-local displayed coords (VASSAL Board.globalCoordinates). */
+    private static float[] boardGridToLocal(VmodModule.BoardDef bd, float gx, float gy, float bw, float bh) {
+        if (isBoardReversed(bd) && bw > 0f && bh > 0f) {
+            return new float[]{bw - gx, bh - gy};
+        }
+        return new float[]{gx, gy};
+    }
+
+    private static float[] boardWorldToGrid(VmodModule.BoardDef bd, float bx, float by,
+                                            float bw, float bh, float wx, float wy) {
+        return boardLocalToGrid(bd, wx - bx, wy - by, bw, bh);
+    }
+
+    private static float[] boardGridToWorld(VmodModule.BoardDef bd, float bx, float by,
+                                            float bw, float bh, float gx, float gy) {
+        float[] l = boardGridToLocal(bd, gx, gy, bw, bh);
+        return new float[]{bx + l[0], by + l[1]};
+    }
+
+    private void drawBoardBitmap(Canvas canvas, Bitmap bmp, RectF dest, VmodModule.BoardDef bd) {
+        if (bmp == null || dest == null) return;
+        if (isBoardReversed(bd)) {
+            canvas.save();
+            canvas.rotate(180f, dest.centerX(), dest.centerY());
+            canvas.drawBitmap(bmp, null, dest, boardPaint);
+            canvas.restore();
+        } else {
+            canvas.drawBitmap(bmp, null, dest, boardPaint);
+        }
     }
 
     /**
@@ -1669,8 +1715,9 @@ public class BoardView extends View {
                 float bw = lay[bi][2], bh = lay[bi][3];
                 if (bw <= 0f || bh <= 0f) continue;
                 if (wx >= bx && wx <= bx + bw && wy >= by && wy <= by + bh) {
-                    float lx = wx - bx;
-                    float ly = wy - by;
+                    float[] gl = boardLocalToGrid(bd, wx - bx, wy - by, bw, bh);
+                    float lx = gl[0];
+                    float ly = gl[1];
                     if (bd.zones != null) {
                         for (GridArea z : bd.zones) {
                             if (z.containsPoint(lx, ly) && z.hasNumbering) {
@@ -2033,7 +2080,8 @@ public class BoardView extends View {
                 VmodModule.BoardDef bd = map.boards.get(bi);
                 float bx = lay[bi][0], by = lay[bi][1];
                 float bw = lay[bi][2], bh = lay[bi][3];
-                float lx = losAx - bx, ly = losAy - by;
+                float[] gl = boardWorldToGrid(bd, bx, by, bw, bh, losAx, losAy);
+                float lx = gl[0], ly = gl[1];
                 if (bw > 0 && bh > 0 && lx >= 0 && lx <= bw && ly >= 0 && ly <= bh) {
                     GridArea grid = null;
                     for (GridArea z : bd.zones) {
@@ -2046,7 +2094,8 @@ public class BoardView extends View {
                         grid = bd.backgroundGrid;
                     }
                     if (grid != null) {
-                        range = GridSnap.rangeArea(grid, lx, ly, losBx - bx, losBy - by);
+                        float[] g2 = boardWorldToGrid(bd, bx, by, bw, bh, losBx, losBy);
+                        range = GridSnap.rangeArea(grid, lx, ly, g2[0], g2[1]);
                     }
                     break;
                 }
@@ -2522,8 +2571,9 @@ public class BoardView extends View {
             float bw = lay[bi][2], bh = lay[bi][3];
             if (bw > 0f && bh > 0f && wx >= bx && wx <= bx + bw
                 && piece.y >= by && piece.y <= by + bh) {
-                float lx = wx - bx;
-                float ly = piece.y - by;
+                float[] gl = boardWorldToGrid(bd, bx, by, bw, bh, wx, piece.y);
+                float lx = gl[0];
+                float ly = gl[1];
                 GridArea best = null;
                 for (GridArea z : bd.zones) {
                     if (z != null && z.gridType != GridArea.TYPE_NONE && z.containsPoint(lx, ly)) {
@@ -2585,8 +2635,9 @@ public class BoardView extends View {
             float bw = lay[bi][2], bh = lay[bi][3];
             if (bw > 0f && bh > 0f && p.x >= bx && p.x <= bx + bw
                 && p.y >= by && p.y <= by + bh) {
-                float lx = p.x - bx;
-                float ly = p.y - by;
+                float[] gl = boardWorldToGrid(bd, bx, by, bw, bh, p.x, p.y);
+                float lx = gl[0];
+                float ly = gl[1];
                 GridArea g = null;
                 for (GridArea z : bd.zones) {
                     if (z != null && (z.gridType == GridArea.TYPE_HEX || z.gridType == GridArea.TYPE_SQUARE)
@@ -2655,6 +2706,11 @@ public class BoardView extends View {
                             }
                         }
                     }
+                }
+                if (isBoardReversed(bd)) {
+                    Matrix rm = new Matrix();
+                    rm.setRotate(180f, bx + bw / 2f, by + bh / 2f);
+                    out.transform(rm);
                 }
                 return out;
             }
@@ -2775,6 +2831,12 @@ public class BoardView extends View {
     private void drawZoneHighlights(Canvas canvas, VmodModule.MapDef md, float pxScale, float boardLeft, float boardTop, VmodModule.BoardDef bd) {
         if (module == null || md == null || bd == null || bd.zoneHighlights.isEmpty()) return;
         float dens = getResources().getDisplayMetrics().density;
+        float[] bsz = boardSize(bd);
+        boolean rotated = isBoardReversed(bd) && bsz[0] > 0f && bsz[1] > 0f;
+        if (rotated) {
+            canvas.save();
+            canvas.rotate(180f, boardLeft + bsz[0] / 2f, boardTop + bsz[1] / 2f);
+        }
         for (VmodModule.ZoneInfo zi : bd.zoneInfos) {
             if (zi == null || !zi.useHighlight || zi.path == null || zi.path.length < 6) continue;
             String prop = zi.highlightProperty == null ? "" : zi.highlightProperty;
@@ -2832,6 +2894,7 @@ public class BoardView extends View {
             }
             canvas.drawPath(path, p);
         }
+        if (rotated) canvas.restore();
     }
 
     // ------------------------------------------------------------------
@@ -2908,6 +2971,11 @@ public class BoardView extends View {
             float bw = lay[bi][2], bh = lay[bi][3];
             if (bw <= 0 || bh <= 0) continue;
             if (bx > visRight || bx + bw < visLeft || by > visBottom || by + bh < visTop) continue;
+            boolean rotated = isBoardReversed(bd);
+            if (rotated) {
+                canvas.save();
+                canvas.rotate(180f, bx + bw / 2f, by + bh / 2f);
+            }
             List<GridArea> grids = new ArrayList<GridArea>(bd.zones);
             if (bd.backgroundGrid != null) grids.add(bd.backgroundGrid);
             for (GridArea g : grids) {
@@ -2972,6 +3040,7 @@ public class BoardView extends View {
                     }
                 }
             }
+            if (rotated) canvas.restore();
         }
     }
 
@@ -3210,8 +3279,9 @@ public class BoardView extends View {
                 if (bw <= 0f || bh <= 0f) continue;
                 if (px >= bx && px <= bx + bw && py >= by && py <= by + bh) {
                     boardName = bd.name == null ? "" : bd.name;
+                    float[] gl = boardWorldToGrid(bd, bx, by, bw, bh, px, py);
                     for (VmodModule.ZoneInfo zi : bd.zoneInfos) {
-                        if (zi != null && zi.path != null && GridSnap.pointInPolygon(zi.path, px - bx, py - by)) {
+                        if (zi != null && zi.path != null && GridSnap.pointInPolygon(zi.path, gl[0], gl[1])) {
                             zoneName = zi.name == null ? "" : zi.name;
                             break;
                         }
@@ -3303,7 +3373,7 @@ public class BoardView extends View {
                 Bitmap bmp = module.images.getScaled(bd.image,
                     Math.max(1, (int) Math.ceil(dest.width())),
                     Math.max(1, (int) Math.ceil(dest.height())));
-                if (bmp != null) canvas.drawBitmap(bmp, null, dest, boardPaint);
+                drawBoardBitmap(canvas, bmp, dest, bd);
             }
             List<GPiece> list = mapPieces.get(mw.md.name);
             if (list == null) list = new ArrayList<GPiece>();
@@ -4158,7 +4228,7 @@ public class BoardView extends View {
                 bmp = module.images.getScaled(bd.image, tw, th);
             }
             if (bmp != null) {
-                canvas.drawBitmap(bmp, null, new RectF(left, top, left + bw, top + bh), boardPaint);
+                drawBoardBitmap(canvas, bmp, new RectF(left, top, left + bw, top + bh), bd);
             } else {
                 Paint wp = new Paint();
                 wp.setColor(0xFFFFFFFF);
@@ -4197,11 +4267,12 @@ public class BoardView extends View {
         for (int i = 0; i < md.boards.size() && i < lay.length; i++) {
             VmodModule.BoardDef bd = md.boards.get(i);
             float left = lay[i][0], top = lay[i][1];
-            float lx = wx - left, ly = wy - top;
+            float bw = lay[i][2], bh = lay[i][3];
+            float[] gl = boardWorldToGrid(bd, left, top, bw, bh, wx, wy);
             for (GridArea z : bd.zones) {
-                if (z.hasGrid() && z.containsPoint(lx, ly)) {
-                    float[] s = GridSnap.snapArea(z, lx, ly);
-                    if (s != null) return new float[]{left + s[0], top + s[1]};
+                if (z.hasGrid() && z.containsPoint(gl[0], gl[1])) {
+                    float[] s = GridSnap.snapArea(z, gl[0], gl[1]);
+                    if (s != null) return boardGridToWorld(bd, left, top, bw, bh, s[0], s[1]);
                 }
             }
         }
@@ -4209,8 +4280,10 @@ public class BoardView extends View {
             VmodModule.BoardDef bd = md.boards.get(i);
             if (bd.backgroundGrid != null && bd.backgroundGrid.hasGrid()) {
                 float left = lay[i][0], top = lay[i][1];
-                float[] s = GridSnap.snapArea(bd.backgroundGrid, wx - left, wy - top);
-                if (s != null) return new float[]{left + s[0], top + s[1]};
+                float bw = lay[i][2], bh = lay[i][3];
+                float[] gl = boardWorldToGrid(bd, left, top, bw, bh, wx, wy);
+                float[] s = GridSnap.snapArea(bd.backgroundGrid, gl[0], gl[1]);
+                if (s != null) return boardGridToWorld(bd, left, top, bw, bh, s[0], s[1]);
             }
         }
         return new float[]{wx, wy};
@@ -4906,6 +4979,17 @@ public class BoardView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        int saveCount = canvas.save();
+        try {
+            onDrawImpl(canvas);
+        } catch (Throwable t) {
+            Log.w(TAG, "onDraw failed", t);
+        } finally {
+            canvas.restoreToCount(saveCount);
+        }
+    }
+
+    private void onDrawImpl(Canvas canvas) {
         super.onDraw(canvas);
         canvas.drawColor(map == null ? 0xFFE9E9E9 : map.backgroundColor);
         if (suspendDraw) {
@@ -4941,17 +5025,24 @@ public class BoardView extends View {
                     Bitmap b = module.images.getDownsampled(bd.image, sample);
                     int[] sz = module.images.size(bd.image);
                     if (b != null && sz != null) {
-                        canvas.drawBitmap(b, null, new RectF(left, top, left + sz[0], top + sz[1]), boardPaint);
+                        drawBoardBitmap(canvas, b, new RectF(left, top, left + sz[0], top + sz[1]), bd);
                     }
                 } else {
-                    drawBoardTiles(canvas, bd.image, left, top);
+                    if (isBoardReversed(bd) && bw > 0f && bh > 0f) {
+                        canvas.save();
+                        canvas.rotate(180f, left + bw / 2f, top + bh / 2f);
+                        drawBoardTiles(canvas, bd.image, left, top);
+                        canvas.restore();
+                    } else {
+                        drawBoardTiles(canvas, bd.image, left, top);
+                    }
                 }
             } else {
                 Bitmap b = module.images.get(bd.image);
                 if (b != null) {
                     float dw = bw > 0 ? bw : b.getWidth();
                     float dh = bh > 0 ? bh : b.getHeight();
-                    canvas.drawBitmap(b, null, new RectF(left, top, left + dw, top + dh), boardPaint);
+                    drawBoardBitmap(canvas, b, new RectF(left, top, left + dw, top + dh), bd);
                 }
             }
         }
@@ -5115,6 +5206,26 @@ public class BoardView extends View {
         return new RectF(c.x - w / 2f, c.y - h / 2f, c.x + w / 2f, c.y + h / 2f);
     }
 
+    /**
+     * Deck footprint used for drawing and hit testing. VASSAL Deck.boundingBox follows
+     * the top card's actual shape when the deck is non-empty; DrawPile width/height is
+     * only the empty-deck fallback (EAK cards are 363x511 while the configured deck
+     * footprint is 251x335).
+     */
+    private RectF deckVisualRect(ContainerInfo c, VmodModule.DrawPileDef dp) {
+        RectF r = deckRect(c, dp);
+        if (c != null && c.children != null && !c.children.isEmpty()) {
+            GPiece top = onlineFindPieceById(c.children.get(c.children.size() - 1));
+            if (top != null) {
+                RectF tb = top.bounds();
+                float w = Math.max(12f, tb.width());
+                float h = Math.max(12f, tb.height());
+                r.set(c.x - w / 2f, c.y - h / 2f, c.x + w / 2f, c.y + h / 2f);
+            }
+        }
+        return r;
+    }
+
     private void drawDeckBases(Canvas canvas) {
         if (map == null || module == null) return;
         for (ContainerInfo c : restoreContainers.values()) {
@@ -5122,7 +5233,7 @@ public class BoardView extends View {
             if (c.map == null || !c.map.equals(map.name)) continue;
             VmodModule.DrawPileDef dp = deckConfigFor(c);
             if (dp != null && !dp.drawOutline) continue;
-            RectF r = deckRect(c, dp);
+            RectF r = deckVisualRect(c, dp);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1.5f / Math.max(0.05f, scale));
@@ -5143,7 +5254,7 @@ public class BoardView extends View {
             VmodModule.DrawPileDef dp = deckConfigFor(c);
             boolean accessible = deckAccessible(c, dp);
             if (!accessible || (c.faceDown && !c.children.isEmpty())) {
-                RectF r = deckRect(c, dp);
+                RectF r = deckVisualRect(c, dp);
                 Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
                 fill.setColor(accessible ? 0xE61F3A5F : 0xE63A1F1F);
                 canvas.drawRoundRect(r, 5f, 5f, fill);
@@ -5160,11 +5271,21 @@ public class BoardView extends View {
                 tp.setColor(0xFFFFFFFF);
                 tp.setTextAlign(Paint.Align.CENTER);
                 tp.setTextSize(Math.max(9f, Math.min(r.width(), r.height()) * 0.16f));
-                // Clip long deck names to the cover width.
-                float maxW = r.width() - 8f;
+                float maxW = Math.max(12f, r.width() - 12f);
                 String drawText = text;
-                while (drawText.length() > 1 && tp.measureText(drawText) > maxW) {
-                    drawText = drawText.substring(0, drawText.length() - 1);
+                if (tp.measureText(drawText) > maxW) {
+                    float ts = tp.getTextSize();
+                    while (ts > 8f && tp.measureText(drawText) > maxW) {
+                        ts -= 1f;
+                        tp.setTextSize(ts);
+                    }
+                    if (tp.measureText(drawText) > maxW) {
+                        String ell = "…";
+                        while (drawText.length() > 1 && tp.measureText(drawText + ell) > maxW) {
+                            drawText = drawText.substring(0, drawText.length() - 1);
+                        }
+                        drawText = drawText + ell;
+                    }
                 }
                 Paint.FontMetrics fm = tp.getFontMetrics();
                 canvas.drawText(drawText, r.centerX(), r.centerY() - (fm.ascent + fm.descent) / 2f, tp);
@@ -5646,13 +5767,13 @@ public class BoardView extends View {
             VmodModule.BoardDef bd = map.boards.get(i);
             float left = boardLeftAt(i);
             float top = boardTopAt(i);
-            float lx = wx - left;
-            float ly = wy - top;
+            float[] bsz = boardSize(bd);
+            float[] gl = boardWorldToGrid(bd, left, top, bsz[0], bsz[1], wx, wy);
             for (GridArea z : bd.zones) {
-                if (z.hasGrid() && z.containsPoint(lx, ly)) {
-                    float[] s = GridSnap.snapArea(z, lx, ly);
+                if (z.hasGrid() && z.containsPoint(gl[0], gl[1])) {
+                    float[] s = GridSnap.snapArea(z, gl[0], gl[1]);
                     if (s != null) {
-                        return new float[]{left + s[0], top + s[1]};
+                        return boardGridToWorld(bd, left, top, bsz[0], bsz[1], s[0], s[1]);
                     }
                 }
             }
@@ -5662,9 +5783,11 @@ public class BoardView extends View {
             if (bd.backgroundGrid != null && bd.backgroundGrid.hasGrid()) {
                 float left = boardLeftAt(i);
                 float top = boardTopAt(i);
-                float[] s = GridSnap.snapArea(bd.backgroundGrid, wx - left, wy - top);
+                float[] bsz = boardSize(bd);
+                float[] gl = boardWorldToGrid(bd, left, top, bsz[0], bsz[1], wx, wy);
+                float[] s = GridSnap.snapArea(bd.backgroundGrid, gl[0], gl[1]);
                 if (s != null) {
-                    return new float[]{left + s[0], top + s[1]};
+                    return boardGridToWorld(bd, left, top, bsz[0], bsz[1], s[0], s[1]);
                 }
             }
         }
@@ -6165,7 +6288,7 @@ public class BoardView extends View {
                 : module.images.getScaled(bd.image,
                     Math.max(1, (int) Math.ceil(bw * sc)), Math.max(1, (int) Math.ceil(bh * sc)));
             if (bmp != null) {
-                canvas.drawBitmap(bmp, null, new RectF(bx * sc, by * sc, (bx + bw) * sc, (by + bh) * sc), boardPaint);
+                drawBoardBitmap(canvas, bmp, new RectF(bx * sc, by * sc, (bx + bw) * sc, (by + bh) * sc), bd);
             }
         }
         canvas.save();
@@ -6357,7 +6480,7 @@ public class BoardView extends View {
                     Math.max(1, (int) Math.ceil(bsz[0] * factor)),
                     Math.max(1, (int) Math.ceil(bsz[1] * factor)));
                 if (bmp != null) {
-                    c.drawBitmap(bmp, null, new RectF(left, top, left + bsz[0], top + bsz[1]), boardPaint);
+                    drawBoardBitmap(c, bmp, new RectF(left, top, left + bsz[0], top + bsz[1]), bd);
                 }
             }
             if (pieces != null) {
@@ -6851,7 +6974,8 @@ public class BoardView extends View {
         // the GlobalKeyCommand on the same key).
         for (int i = 0; i < p.traits.size(); i++) {
             Trait t = p.traits.get(i);
-            switch (t.kind) {
+            try {
+                switch (t.kind) {
                 case "emb2":
                 case "emb1":
                     handleEmbellishmentKey(p, t, keyId);
@@ -6994,6 +7118,9 @@ public class BoardView extends View {
                     break;
                 default:
                     break;
+                }
+            } catch (Throwable traitError) {
+                Log.w(TAG, "trait key failed: " + (t.kind == null ? "?" : t.kind) + " " + keyId, traitError);
             }
         }
         invalidate();
@@ -7582,6 +7709,12 @@ public class BoardView extends View {
             VmodModule.BoardDef bd = md.boards.get(bi);
             if (bd == null || !bd.setupBoard || bd.setupLines.isEmpty()) continue;
             float left = lay[bi][0], top = lay[bi][1];
+            float bw = lay[bi][2], bh = lay[bi][3];
+            boolean rotated = isBoardReversed(bd);
+            if (rotated) {
+                canvas.save();
+                canvas.rotate(180f, left + bw / 2f, top + bh / 2f);
+            }
             for (VmodModule.BoardDef.SetupLine line : bd.setupLines) {
                 if (line == null || line.text == null || line.text.isEmpty()) continue;
                 int font = line.font;
@@ -7590,6 +7723,7 @@ public class BoardView extends View {
                 p.setTypeface(font == 1 || font == 2 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
                 canvas.drawText(line.text, left + 10f, top + line.y, p);
             }
+            if (rotated) canvas.restore();
         }
     }
 
@@ -7865,9 +7999,10 @@ public class BoardView extends View {
         for (int bi = 0; bi < md.boards.size() && bi < lay.length; bi++) {
             VmodModule.BoardDef bd = md.boards.get(bi);
             float bx = lay[bi][0], by = lay[bi][1];
+            float bw = lay[bi][2], bh = lay[bi][3];
             for (VmodModule.ZoneInfo zi : bd.zoneInfos) {
                 if (zoneName.equals(zi.name)) {
-                    return new float[]{bx + zi.cx, by + zi.cy};
+                    return boardGridToWorld(bd, bx, by, bw, bh, zi.cx, zi.cy);
                 }
             }
         }
@@ -7886,7 +8021,7 @@ public class BoardView extends View {
             if (boardName == null || boardName.isEmpty() || boardName.equals(bd.name)) {
                 float[] p = GridSnap.resolveBoardLocation(bd, loc.trim(), bw, bh);
                 if (p != null) {
-                    return new float[]{bx + p[0], by + p[1]};
+                    return boardGridToWorld(bd, bx, by, bw, bh, p[0], p[1]);
                 }
             }
         }
@@ -7906,7 +8041,7 @@ public class BoardView extends View {
             float bw = lay[bi][2], bh = lay[bi][3];
             if (sp.boardName == null || sp.boardName.isEmpty() || sp.boardName.equals(bd.name)) {
                 float[] p = GridSnap.resolveBoardLocation(bd, sp.location.trim(), bw, bh);
-                if (p != null) return new float[]{bx + p[0], by + p[1]};
+                if (p != null) return boardGridToWorld(bd, bx, by, bw, bh, p[0], p[1]);
             }
         }
         return null;
@@ -8007,6 +8142,7 @@ public class BoardView extends View {
         for (int bi = 0; bi < md.boards.size() && bi < lay.length; bi++) {
             VmodModule.BoardDef bd = md.boards.get(bi);
             float bx = lay[bi][0], by = lay[bi][1];
+            float bw = lay[bi][2], bh = lay[bi][3];
             GridArea[] grids = new GridArea[bd.zones.size() + 1];
             for (int i = 0; i < bd.zones.size(); i++) {
                 grids[i] = bd.zones.get(i);
@@ -8019,7 +8155,7 @@ public class BoardView extends View {
                 for (int i = 0; i < g.regions.size() && i < g.regionNames.size(); i++) {
                     if (regionName.equals(g.regionNames.get(i))) {
                         float[] r = g.regions.get(i);
-                        return new float[]{bx + r[0], by + r[1]};
+                        return boardGridToWorld(bd, bx, by, bw, bh, r[0], r[1]);
                     }
                 }
             }
@@ -11935,8 +12071,8 @@ public class BoardView extends View {
             if (c == null || !c.deck || c.map == null) continue;
             if (!canonicalMapName(c.map).equals(md.name)) continue;
             VmodModule.DrawPileDef dp = deckConfigFor(c);
-            RectF r = deckRect(c, dp);
-            float margin = Math.max(14f, Math.min(r.width(), r.height()) * 0.18f);
+            RectF r = deckVisualRect(c, dp);
+            float margin = Math.max(10f, Math.min(r.width(), r.height()) * 0.08f);
             r.inset(-margin, -margin);
             if (!r.contains(wx, wy)) continue;
             float d = Math.abs(wx - c.x) + Math.abs(wy - c.y);
@@ -11958,8 +12094,8 @@ public class BoardView extends View {
             VmodModule.DrawPileDef dp = deckConfigFor(c);
             if (!deckAccessible(c, dp)) continue;
             if (moving != null && !deckMayContain(dp, moving)) continue;
-            RectF r = deckRect(c, dp);
-            float margin = Math.max(14f, Math.min(r.width(), r.height()) * 0.18f);
+            RectF r = deckVisualRect(c, dp);
+            float margin = Math.max(10f, Math.min(r.width(), r.height()) * 0.08f);
             r.inset(-margin, -margin);
             if (!r.contains(wx, wy)) continue;
             float d = Math.abs(wx - c.x) + Math.abs(wy - c.y);
@@ -12768,11 +12904,16 @@ public class BoardView extends View {
                 ? sd.globalHotkey : sd.hotkey;
             String keyId = PieceDecoder.parseKeyId(raw == null ? "" : raw);
             if (keyId.isEmpty()) continue;
-            int n = applyGlobalKey(keyId, sd.filter, sd.target, false);
-            if (n > 0) {
-                applied += n;
-                addLog("[启动] 全局按键 " + (sd.name == null || sd.name.isEmpty() ? keyId : sd.name)
-                    + " 作用于 " + n + " 枚棋子");
+            try {
+                int n = applyGlobalKey(keyId, sd.filter, sd.target, false);
+                if (n > 0) {
+                    applied += n;
+                    addLog("[启动] 全局按键 " + (sd.name == null || sd.name.isEmpty() ? keyId : sd.name)
+                        + " 作用于 " + n + " 枚棋子");
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "startup command failed: " + sd.name, t);
+                addLog("[系统] 启动命令失败，已跳过：" + (sd.name == null ? keyId : sd.name));
             }
         }
         return applied;
@@ -12899,8 +13040,9 @@ public class BoardView extends View {
             float bx = lay[bi][0], by = lay[bi][1];
             float bw = lay[bi][2], bh = lay[bi][3];
             if (bw > 0f && bh > 0f && wx >= bx && wx <= bx + bw && wy >= by && wy <= by + bh) {
+                float[] gl = boardWorldToGrid(bd, bx, by, bw, bh, wx, wy);
                 for (VmodModule.ZoneInfo zi : bd.zoneInfos) {
-                    if (zi != null && zi.path != null && GridSnap.pointInPolygon(zi.path, wx - bx, wy - by)) {
+                    if (zi != null && zi.path != null && GridSnap.pointInPolygon(zi.path, gl[0], gl[1])) {
                         return zi.name == null ? "" : zi.name;
                     }
                 }

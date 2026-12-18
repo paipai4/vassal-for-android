@@ -609,6 +609,17 @@ public class GPiece {
     }
 
     public void draw(Canvas canvas, Paint paint) {
+        int saveCount = canvas.save();
+        try {
+            drawImpl(canvas, paint);
+        } catch (Throwable t) {
+            // A broken custom/unknown trait must never abort the whole frame.
+        } finally {
+            canvas.restoreToCount(saveCount);
+        }
+    }
+
+    private void drawImpl(Canvas canvas, Paint paint) {
         updateFollowProperties();
         if (invisibleToMe()) {
             return;

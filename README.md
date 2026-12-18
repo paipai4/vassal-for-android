@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.6（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.6 让牌堆（含空牌堆）在浮动地图窗/主地图可直接点选，底部操作条完整模拟桌面右键牌堆菜单：抽牌/抽多张/抽特定牌/洗牌/倒序/翻面/保存加载/牌堆命令/重洗送入目标牌堆）。
+当前版本：0.1.7（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.7 修复 UI：牌堆盖板按实际卡牌尺寸绘制、可翻转棋盘 180° 渲染与网格/区域/吸附坐标映射、多选棋盘自动网格排列；加入容错保底：模块自定义组件/棋子/启动命令/预置开局或存档载入失败时跳过异常项或回退到模块初始设置，仍可正常进入游戏）。
 
 ## 当前已实现
 
@@ -686,3 +686,13 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
 - `deckContainer(null)` 解析为当前选中的牌堆；抽牌/多张/特定牌、洗牌、倒序、翻面、保存/加载、DeckGlobalKeyCommand/Send/Stop/Sort 命令与 `sendDeckToTarget` 均支持空/非空选中牌堆；底部栏在选中空牌堆时也显示完整牌堆菜单（含重洗送入目标牌堆按钮）。
 - 主地图 tap-to-move 选中棋子落到牌堆范围时也走 `settleDeckAfterMove` 吸附归堆；牌堆被移出/切换地图/撤销恢复时清理 `selectedDeck`。
 - 模拟器实测（debug）：EAK Soviet Command Card Display 直接点空 `Soviet Discarded Primary Cards` 弹出底部栏「Soviet Discarded Primary Cards」+「Send Cards to Soviet Draw Pile」；将 `Cards Entering Play` 的 `P-09_Reinf3` 拖入空的 `Supplemental Discards` 后计数为 1 并显示「抽牌(1)」「Send Cards to Available Supplemental...」；手牌区抽牌按钮仍正常（抽到 `P-17_Init-Prim`）。
+
+### 0.1.7 UI 细节修复与自定义模块容错保底（2026-12-18）
+- **牌堆渲染**：`deckVisualRect` 在非空牌堆按顶牌实际 bounds（EAK 363×511）绘制牌堆盖板并用于命中/落点检测，空牌堆仍使用 DrawPile width/height；盖板文字自适应缩小并完整显示牌名与张数，修复 EAK 卡面露在盖板外/文字截断。
+- **可翻转棋盘**：`BoardDef.reversed` 全链路接入——棋盘图在 1x/降采样/瓦片/浮动地图窗/ChartWindow 地图/概览/地图导出中旋转 180° 绘制；Zone 高亮、网格编号、SetupBoard 文字随棋盘旋转；`snapWorld`/`snapChartWorld`/`counterDetailLocation`/`zoneNameAt`/`formatTerrainBeneathText`/`zoneCenterFor`/`gridLocationFor`/`setupGridPosition`/`regionOriginFor`/AOE/脚本 zone/range/LOS 距离均按 VASSAL `Board.localCoordinates/globalCoordinates` 做 `(w-x, h-y)` 反转映射；`StartSetupScreen` 为含可翻转棋盘的 BoardPicker 显示「翻转棋盘 180°」开关，单块可翻转棋盘无默认 setup 时也进入棋盘选择；`applyBoardSelection` 保留翻转选择。
+- **BoardPicker 多选排列**：`applyBoardSelection` 不再只排成单行，改为 2 张并排、3 张以上 `ceil(sqrt(n))` 列自动网格（4 张 2×2 等），仍记录 `(col,row)` 供 `layoutBoards` 精确拼接。
+- **容错保底（不因自定义/异常内容卡死）**：
+  - `VmodModule.walk` 包装为逐组件 try/catch 并记录 `loadWarnings`；地形/全局属性/OCS/GPI/选板初始化各自 try/catch；扩展 `.vmdx`/插件仍合并 XML 与资源但不执行 JVM `.class`；`GameActivity.onModuleLoaded` 记录跳过数，不阻止进入。
+  - `PieceDecoder.decodeChain` 单 trait 解析失败只跳过该 trait 并继续内层；`VsavLoader` 逐命令、逐棋子读取/解码全部 try/catch，损坏/自定义棋子计入 `skipped` 而不使整局载入失败；`GPiece.draw` 与 `BoardView.onDraw` 全帧/逐棋子 try/catch，坏 trait 不会中断渲染；`BoardView.dispatchKey` 单 trait 按键异常被记录并继续；`runStartupCommands` 单条启动命令失败跳过后续继续。
+  - 预置开局 `.vsav` 缺失/损坏/无法应用、或 `.vsav` 文件/存档库载入失败时，`GameActivity.fallbackToDefaultSetup` 提示并自动回退执行 `resetAll + runStartupCommands` 进入模块初始游戏；存档中个别自定义棋子跳过时日志提示数量并继续。
+- **实测**：合成测试模块（含未知自定义组件、可翻转棋盘、缺失的预置开局文件）在模拟器：开始设置显示棋盘选择与「翻转棋盘 180°」；勾选翻转后红/绿标记与文字整体旋转 180°，棋子仍正确绘制；选中 Broken Predef 开始后日志显示回退并进入默认初始设置，托盘/日志无异常；EAK 的 Soviet Command Card Display 牌堆盖板按 363×511 卡牌完整覆盖并显示「Soviet Available Supplemental Cards × 11」「Soviet Draw Pile × 6」；全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（仍仅 `_partial` 截断 zip）。

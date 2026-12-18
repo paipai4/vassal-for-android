@@ -135,6 +135,7 @@ public final class StartSetupScreen {
         final List<VmodModule.BoardDef> possible;
         final List<RadioButton> radios = new ArrayList<>();
         final List<CheckBox> checks = new ArrayList<>();
+        CheckBox reverseCheck;
 
         BoardChoiceUI(VmodModule.MapDef map) {
             this.map = map;
@@ -167,7 +168,8 @@ public final class StartSetupScreen {
                 Toast.makeText(activity, "请选择棋盘", Toast.LENGTH_SHORT).show();
                 return false;
             }
-            module.applyBoardSelection(ui.map, sel);
+            module.applyBoardSelection(ui.map, sel,
+                ui.reverseCheck != null && ui.reverseCheck.isChecked());
         }
         return true;
     }
@@ -357,7 +359,7 @@ public final class StartSetupScreen {
                     body.addView(mapLabel);
                 } else if (md.allowMultiple) {
                     TextView hint = new TextView(activity);
-                    hint.setText("可多选，按列表顺序从左到右拼接");
+                    hint.setText("可多选，自动按网格拼接（2 张并排、3 张以上自动分行列）");
                     hint.setTextColor(0xFF555555);
                     hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
                     hint.setPadding(0, dp(activity, 2), 0, dp(activity, 2));
@@ -401,6 +403,22 @@ public final class StartSetupScreen {
                         if (i == 0) group.check(rb.getId());
                     }
                     body.addView(group, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                boolean anyReversible = false;
+                for (VmodModule.BoardDef bd : ui.possible) {
+                    if (bd != null && bd.reversible) { anyReversible = true; break; }
+                }
+                if (anyReversible) {
+                    CheckBox rc = new CheckBox(activity);
+                    VassalUi.styleCheckBox(rc);
+                    rc.setText("翻转棋盘 180°（可翻转棋盘，按原版反面使用）");
+                    rc.setTextColor(VassalUi.TEXT_DARK);
+                    rc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    rc.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
+                    rc.setMinHeight(dp(activity, 34));
+                    ui.reverseCheck = rc;
+                    body.addView(rc, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
             }

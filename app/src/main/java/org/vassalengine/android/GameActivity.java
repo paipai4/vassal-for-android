@@ -2686,7 +2686,8 @@ public class GameActivity extends Activity implements BoardView.Listener {
             try {
                 byte[] data = module.readBytes(ps.file);
                 if (data == null) {
-                    ui.post(() -> toast("找不到预置文件：" + ps.file));
+                    Log.w(TAG, "predefined setup file missing: " + ps.file);
+                    fallbackToDefaultSetup(ps.name, "找不到预置文件：" + ps.file);
                     return;
                 }
                 final VsavLoader.Result res = VsavLoader.load(module, data);
@@ -2694,20 +2695,65 @@ public class GameActivity extends Activity implements BoardView.Listener {
                     try {
                         if (res.loaded && boardView.loadExternalGame(res.piecesByMap, res.containers, res.turnStates, res.clockCommands, ps.name) > 0) {
                             boardView.runStartupCommands();
+                            if (res.skipped > 0) {
+                                boardView.addLog("[系统] 预置开局中 " + res.skipped + " 个自定义/异常棋子已跳过，游戏可继续");
+                            }
                             refreshChat();
                         } else {
-                            toast("载入预置开局失败：" + (res.error.isEmpty() ? "无棋子" : res.error));
+                            Log.w(TAG, "predefined setup failed: " + res.error);
+                            fallbackToDefaultSetup(ps.name, res.error);
                         }
                     } catch (Throwable t) {
                         Log.e(TAG, "apply predefined setup failed", t);
-                        toast("载入预置开局失败：" + t);
+                        fallbackToDefaultSetup(ps.name, String.valueOf(t));
                     }
                 });
             } catch (Throwable t) {
                 Log.e(TAG, "read predefined setup failed", t);
-                ui.post(() -> toast("载入预置开局失败：" + t));
+                fallbackToDefaultSetup(ps.name, String.valueOf(t));
             }
         }, "vassal-load-predef").start();
+    }
+
+    /** Safety net: never leave the player stuck when a custom/predefined setup fails. */
+    private void fallbackToDefaultSetup(final String label, final String reason) {
+        ui.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            final String nm = label == null || label.isEmpty() ? "预置开局" : label;
+            toast("「" + nm + "」加载失败，已回退到模块初始设置");
+            boardView.addLog("[系统] 载入「" + nm + "」失败，已回退到模块初始设置"
+                + (reason == null || reason.isEmpty() ? "" : "：" + reason));
+            dismissStartSetup();
+            final DeferredBoardListener dl = new DeferredBoardListener();
+            boardView.setListener(dl);
+            boardView.setSuspendDraw(true);
+            showGameLoadingOverlay("正在载入模块初始设置…");
+            new Thread(() -> {
+                Throwable err = null;
+                try {
+                    boardView.resetAll();
+                    boardView.runStartupCommands();
+                } catch (Throwable t) {
+                    err = t;
+                    Log.w(TAG, "fallback default setup failed", t);
+                }
+                final Throwable ferr = err;
+                ui.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    boardView.setListener(GameActivity.this);
+                    applyGlobalOptionPrefs();
+                    dl.flush();
+                    boardView.setSuspendDraw(false);
+                    hideGameLoadingOverlay();
+                    refreshChat();
+                    if (ferr != null) {
+                        boardView.addLog("[系统] 默认初始设置部分失败，已跳过并进入游戏：" + ferr);
+                        toast("默认初始设置部分失败，已跳过并进入游戏");
+                    }
+                    onSelectionChanged(boardView.getSelected());
+                });
+            }, "vassal-fallback-default").start();
+        });
     }
 
     private void saveGameToLibrary() {
@@ -3160,13 +3206,16 @@ public class GameActivity extends Activity implements BoardView.Listener {
                     ui.post(() -> {
                         if (res.loaded && boardView.loadExternalGame(res.piecesByMap, res.containers, res.turnStates, res.clockCommands, name) > 0) {
                             dismissStartSetup();
+                            if (res.skipped > 0) {
+                                boardView.addLog("[系统] 存档中 " + res.skipped + " 个自定义/异常棋子已跳过，游戏可继续");
+                            }
                             refreshChat();
                         } else {
-                            toast("载入存档失败：" + (res.error.isEmpty() ? "无棋子" : res.error));
+                            fallbackToDefaultSetup(name, res.error.isEmpty() ? "无棋子" : res.error);
                         }
                     });
                 } catch (Throwable t) {
-                    ui.post(() -> toast("读取存档失败：" + t));
+                    fallbackToDefaultSetup("存档", String.valueOf(t));
                 }
             }).start();
         }
@@ -5331,6 +5380,9 @@ public class GameActivity extends Activity implements BoardView.Listener {
             boardView.addLog("[系统] 已识别模块插件/扩展：XML 与资源组件已并入；Android 原生层不执行 JVM .class 字节码"
                 + (m.pluginClassArchives.isEmpty() ? "" : "（" + TextUtils.join("，", m.pluginClassArchives) + "）"));
         }
+        if (!m.loadWarnings.isEmpty()) {
+            boardView.addLog("[系统] 已跳过 " + m.loadWarnings.size() + " 个无法识别的自定义/异常组件，游戏仍可继续");
+        }
         boardView.setSaveDir(new File(getFilesDir(), "saves"));
         VmodModule.MapDef mainMap = m.getMainMap();
         boardView.setModule(m, mainMap);
@@ -5369,18 +5421,18 @@ public class GameActivity extends Activity implements BoardView.Listener {
                         res.turnStates, res.clockCommands, savedFile.getName()) > 0) {
                         dismissStartSetup();
                         refreshChat();
+                        if (res.skipped > 0) {
+                            boardView.addLog("[系统] 存档中 " + res.skipped + " 个自定义/异常棋子已跳过，游戏可继续");
+                        }
                         boardView.addLog("[系统] 已从存档库载入：" + savedFile.getName());
                         refreshChat();
                     } else {
-                        toast("载入存档失败：" + (res.error.isEmpty() ? "无棋子" : res.error));
-                        showStartSetupDialog();
+                        fallbackToDefaultSetup(savedFile.getName(), res.error.isEmpty() ? "无棋子" : res.error);
                     }
                 });
             } catch (Throwable t) {
-                ui.post(() -> {
-                    toast("读取存档失败：" + t);
-                    showStartSetupDialog();
-                });
+                Log.e(TAG, "read saved game failed", t);
+                fallbackToDefaultSetup(savedFile.getName(), String.valueOf(t));
             }
         }).start();
     }

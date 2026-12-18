@@ -26,6 +26,8 @@ public final class VsavLoader {
         public final List<String> clockCommands = new ArrayList<>();
         public boolean loaded;
         public String error = "";
+        public int skipped;
+        public final List<String> warnings = new ArrayList<>();
     }
 
     public static class Container {
@@ -99,54 +101,55 @@ public final class VsavLoader {
                 if (cmd == null || cmd.isEmpty()) {
                     continue;
                 }
-                if (cmd.startsWith("+/")) {
-                    PieceDecoder.AddPiece ap = PieceDecoder.parseAdd(cmd);
-                    if (ap == null) {
-                        continue;
-                    }
-                    String kind = PieceDecoder.kindOf(ap.type);
-                    if ("stack".equals(kind)) {
-                        ContainerRec c = parseStack(ap.id, ap.state);
-                        if (c != null) {
-                            c.type = ap.type;
-                            containers.put(c.id, c);
+                try {
+                    if (cmd.startsWith("+/")) {
+                        PieceDecoder.AddPiece ap = PieceDecoder.parseAdd(cmd);
+                        if (ap == null) continue;
+                        String kind = PieceDecoder.kindOf(ap.type);
+                        if ("stack".equals(kind)) {
+                            ContainerRec c = parseStack(ap.id, ap.state);
+                            if (c != null) {
+                                c.type = ap.type;
+                                containers.put(c.id, c);
+                            }
+                        } else if ("deck".equals(kind)) {
+                            ContainerRec c = parseDeck(ap.id, ap.state);
+                            if (c != null) {
+                                c.type = ap.type;
+                                containers.put(c.id, c);
+                            }
+                        } else {
+                            PieceRec r = new PieceRec();
+                            r.id = ap.id;
+                            r.defText = cmd;
+                            r.state = ap.state;
+                            recs.put(r.id, r);
                         }
-                    } else if ("deck".equals(kind)) {
-                        ContainerRec c = parseDeck(ap.id, ap.state);
-                        if (c != null) {
-                            c.type = ap.type;
-                            containers.put(c.id, c);
+                    } else if (cmd.startsWith("D/")) {
+                        Seq.Decoder d = new Seq.Decoder(cmd.substring(2), '/');
+                        String id = d.hasMoreTokens() ? d.nextToken() : "";
+                        String state = d.hasMoreTokens() ? d.nextToken() : "";
+                        PieceRec r = recs.get(id);
+                        if (r != null) r.state = state;
+                    } else if (cmd.startsWith("M/")) {
+                        Seq.Decoder d = new Seq.Decoder(cmd.substring(2), '/');
+                        String id = d.hasMoreTokens() ? d.nextToken() : "";
+                        String map = d.hasMoreTokens() ? d.nextToken() : "";
+                        int x = d.hasMoreTokens() ? parseInt(d.nextToken(), 0) : 0;
+                        int y = d.hasMoreTokens() ? parseInt(d.nextToken(), 0) : 0;
+                        PieceRec r = recs.get(id);
+                        if (r != null) {
+                            r.moveMap = map;
+                            r.moveX = x;
+                            r.moveY = y;
+                            r.moved = true;
                         }
-                    } else {
-                        PieceRec r = new PieceRec();
-                        r.id = ap.id;
-                        r.defText = cmd;
-                        r.state = ap.state;
-                        recs.put(r.id, r);
+                    } else if (cmd.startsWith("-/")) {
+                        recs.remove(cmd.substring(2));
                     }
-                } else if (cmd.startsWith("D/")) {
-                    Seq.Decoder d = new Seq.Decoder(cmd.substring(2), '/');
-                    String id = d.hasMoreTokens() ? d.nextToken() : "";
-                    String state = d.hasMoreTokens() ? d.nextToken() : "";
-                    PieceRec r = recs.get(id);
-                    if (r != null) {
-                        r.state = state;
-                    }
-                } else if (cmd.startsWith("M/")) {
-                    Seq.Decoder d = new Seq.Decoder(cmd.substring(2), '/');
-                    String id = d.hasMoreTokens() ? d.nextToken() : "";
-                    String map = d.hasMoreTokens() ? d.nextToken() : "";
-                    int x = d.hasMoreTokens() ? parseInt(d.nextToken(), 0) : 0;
-                    int y = d.hasMoreTokens() ? parseInt(d.nextToken(), 0) : 0;
-                    PieceRec r = recs.get(id);
-                    if (r != null) {
-                        r.moveMap = map;
-                        r.moveX = x;
-                        r.moveY = y;
-                        r.moved = true;
-                    }
-                } else if (cmd.startsWith("-/")) {
-                    recs.remove(cmd.substring(2));
+                } catch (Throwable t) {
+                    result.skipped++;
+                    if (result.warnings.size() < 40) result.warnings.add(String.valueOf(t));
                 }
             }
             commands.clear();
@@ -159,54 +162,61 @@ public final class VsavLoader {
                 }
             }
             for (PieceRec rec : recs.values()) {
-                List<Trait> traits = PieceDecoder.decode(module, rec.defText);
-                if (traits.isEmpty()) {
-                    continue;
-                }
-                PieceDecoder.applyStateTokens(traits, rec.state);
-                String mapName = null;
-                float px = 0f;
-                float py = 0f;
-                ContainerRec c = childToContainer.get(rec.id);
-                if (c != null && c.map != null && !c.map.isEmpty() && !"null".equals(c.map)) {
-                    mapName = c.map;
-                    px = c.x;
-                    py = c.y;
-                } else if (rec.moved && rec.moveMap != null && !"null".equals(rec.moveMap) && !rec.moveMap.isEmpty()) {
-                    mapName = rec.moveMap;
-                    px = rec.moveX;
-                    py = rec.moveY;
-                } else {
-                    Trait basic = null;
-                    for (int i = traits.size() - 1; i >= 0; i--) {
-                        if ("piece".equals(traits.get(i).kind)) {
-                            basic = traits.get(i);
-         
-                            break;
+                try {
+                    List<Trait> traits = PieceDecoder.decode(module, rec.defText);
+                    if (traits.isEmpty()) {
+                        result.skipped++;
+                        continue;
+                    }
+                    PieceDecoder.applyStateTokens(traits, rec.state);
+                    String mapName = null;
+                    float px = 0f;
+                    float py = 0f;
+                    ContainerRec c = childToContainer.get(rec.id);
+                    if (c != null && c.map != null && !c.map.isEmpty() && !"null".equals(c.map)) {
+                        mapName = c.map;
+                        px = c.x;
+                        py = c.y;
+                    } else if (rec.moved && rec.moveMap != null && !"null".equals(rec.moveMap) && !rec.moveMap.isEmpty()) {
+                        mapName = rec.moveMap;
+                        px = rec.moveX;
+                        py = rec.moveY;
+                    } else {
+                        Trait basic = null;
+                        for (int i = traits.size() - 1; i >= 0; i--) {
+                            if ("piece".equals(traits.get(i).kind)) {
+                                basic = traits.get(i);
+                                break;
+                            }
+                        }
+                        if (basic != null && basic.mapName != null && !basic.mapName.isEmpty() && !"null".equals(basic.mapName)) {
+                            mapName = basic.mapName;
+                            px = basic.basicX;
+                            py = basic.basicY;
                         }
                     }
-                    if (basic != null && basic.mapName != null && !basic.mapName.isEmpty() && !"null".equals(basic.mapName)) {
-                        mapName = basic.mapName;
-                        px = basic.basicX;
-                        py = basic.basicY;
+                    if (mapName == null) {
+                        result.skipped++;
+                        continue;
                     }
+                    VmodModule.MapDef md = module.findMap(mapName);
+                    if (md == null) {
+                        result.skipped++;
+                        continue;
+                    }
+                    GPiece p = new GPiece(module, rec.defText, traits, px, py);
+                    p.vassalId = rec.id;
+                    p.entryName = p.getName();
+                    List<GPiece> list = result.piecesByMap.get(md.name);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        result.piecesByMap.put(md.name, list);
+                    }
+                    list.add(p);
+                } catch (Throwable t) {
+                    result.skipped++;
+                    if (result.warnings.size() < 40) result.warnings.add(String.valueOf(t));
                 }
-                if (mapName == null) {
-                    continue;
-                }
-                VmodModule.MapDef md = module.findMap(mapName);
-                if (md == null) {
-                    continue;
-                }
-                GPiece p = new GPiece(module, rec.defText, traits, px, py);
-                p.vassalId = rec.id;
-                p.entryName = p.getName();
-                List<GPiece> list = result.piecesByMap.get(md.name);
-                if (list == null) {
-                    list = new ArrayList<>();
-                    result.piecesByMap.put(md.name, list);
-                }
-                list.add(p);
             }
             for (ContainerRec c : containers.values()) {
                 if (c == null || c.map == null || c.map.isEmpty() || "null".equals(c.map)) {

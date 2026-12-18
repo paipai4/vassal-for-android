@@ -83,30 +83,38 @@ public final class PieceDecoder {
         String innerState = sd.hasMoreTokens() ? sd.nextToken() : "";
 
         String kind = kindOf(typeToken);
-        if ("prototype".equals(kind)) {
-            String rest = typeToken.length() > kind.length() ? typeToken.substring(kind.length() + 1) : "";
-            Seq.Decoder nd = new Seq.Decoder(rest, ';');
-            String pname = nd.hasMoreTokens() ? nd.nextToken() : "";
-            String pdef = module.getPrototype(pname);
-            if (pdef != null && !stack.contains(pname) && depth < 32) {
-                stack.add(pname);
-                AddPiece pap = parseAdd(pdef);
-                if (pap != null) {
-                    List<Trait> pt = new ArrayList<>();
-                    decodeChain(module, pap.type, pap.state, pt, stack, depth + 1);
-                    for (int i = pt.size() - 1; i >= 0; i--) {
-                        if ("piece".equals(pt.get(i).kind)) {
-                            pt.remove(i);
-                            break;
+        try {
+            if ("prototype".equals(kind)) {
+                String rest = typeToken.length() > kind.length() ? typeToken.substring(kind.length() + 1) : "";
+                Seq.Decoder nd = new Seq.Decoder(rest, ';');
+                String pname = nd.hasMoreTokens() ? nd.nextToken() : "";
+                String pdef = module == null ? null : module.getPrototype(pname);
+                if (pdef != null && !stack.contains(pname) && depth < 32) {
+                    stack.add(pname);
+                    AddPiece pap = parseAdd(pdef);
+                    if (pap != null) {
+                        List<Trait> pt = new ArrayList<>();
+                        decodeChain(module, pap.type, pap.state, pt, stack, depth + 1);
+                        for (int i = pt.size() - 1; i >= 0; i--) {
+                            if ("piece".equals(pt.get(i).kind)) {
+                                pt.remove(i);
+                                break;
+                            }
                         }
+                        out.addAll(pt);
                     }
-                    out.addAll(pt);
+                    stack.remove(pname);
                 }
-                stack.remove(pname);
+            } else {
+                Trait parsed = parseTrait(typeToken, stateToken);
+                if (parsed != null) {
+                    out.add(shareImmutableTrait(module, parsed));
+                }
             }
-        } else {
-            Trait parsed = parseTrait(typeToken, stateToken);
-            out.add(shareImmutableTrait(module, parsed));
+        } catch (Throwable traitError) {
+            if (module != null && module.loadWarnings.size() < 80) {
+                module.loadWarnings.add("trait decode failed: " + kind);
+            }
         }
         if (innerType != null) {
             decodeChain(module, innerType, innerState, out, stack, depth + 1);

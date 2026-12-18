@@ -838,6 +838,8 @@ public class VmodModule {
     public String description = "";
     public final List<MapDef> maps = new ArrayList<>();
     public final List<PalettePiece> palette = new ArrayList<>();
+    /** Non-fatal load warnings for unsupported/custom components; the game still starts. */
+    public final List<String> loadWarnings = new ArrayList<>();
     public final List<ToolbarDef> toolbar = new ArrayList<>();
     public final List<ChangePropertyButtonDef> changePropertyButtons = new ArrayList<>();
     public final List<InventoryDef> inventories = new ArrayList<>();
@@ -1118,9 +1120,13 @@ public class VmodModule {
         m.name = workRoot.getAttribute("name");
         m.version = workRoot.getAttribute("version");
         m.description = workRoot.getAttribute("description");
-        m.terrain.parseDefinitions(workRoot);
+        try { m.terrain.parseDefinitions(workRoot); } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("terrain: " + t);
+        }
         m.walk(workRoot, null, "");
-        m.collectGlobalProps(workRoot);
+        try { m.collectGlobalProps(workRoot); } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("globalProps: " + t);
+        }
         if (extensionFiles != null) {
             for (File ef : extensionFiles) {
                 if (ef == null || !ef.isFile()) continue;
@@ -1156,12 +1162,24 @@ public class VmodModule {
                 }
             }
         }
-        m.ocs.configureFromModule();
+        try { m.ocs.configureFromModule(); } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("ocs configure: " + t);
+        }
         if (m.ocs.present) m.addOcsPreferences();
-        if (m.ocs.present) m.ocs.configureFromModule();
-        m.gpi.setImages(m.images, m);
-        m.images.setGpi(m.gpi);
-        m.resolveBoardSelections();
+        if (m.ocs.present) {
+            try { m.ocs.configureFromModule(); } catch (Throwable t) {
+                if (m.loadWarnings.size() < 80) m.loadWarnings.add("ocs configure2: " + t);
+            }
+        }
+        try {
+            m.gpi.setImages(m.images, m);
+            m.images.setGpi(m.gpi);
+        } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("gpi: " + t);
+        }
+        try { m.resolveBoardSelections(); } catch (Throwable t) {
+            if (m.loadWarnings.size() < 80) m.loadWarnings.add("board selections: " + t);
+        }
         // Load terrainMaps/<board>.txt files referenced by terrain.TerrainMap.
         {
             java.util.HashSet<String> seenBoards = new java.util.HashSet<>();
@@ -1242,11 +1260,16 @@ public class VmodModule {
             }
             if (md.boards.isEmpty()) {
                 if (!md.possibleBoards.isEmpty()) {
+                    boolean anyReversible = false;
+                    for (BoardDef cand : md.possibleBoards) {
+                        if (cand != null && cand.reversible) { anyReversible = true; break; }
+                    }
                     BoardDef bd = copyBoardDef(md.possibleBoards.get(0));
                     bd.col = 0;
                     bd.row = 0;
                     md.boards.add(bd);
-                    md.boardSelectionNeeded = md.possibleBoards.size() > 1 && md.boardPickerSetup.isEmpty();
+                    md.boardSelectionNeeded = md.boardPickerSetup.isEmpty()
+                        && (md.possibleBoards.size() > 1 || anyReversible);
                 }
             }
         }
@@ -1285,11 +1308,11 @@ public class VmodModule {
         return bd;
     }
 
-    /** Maps whose BoardPicker has several possible boards and no default setup selection. */
+    /** Maps whose BoardPicker has several possible boards or reversible boards and no default setup selection. */
     public List<MapDef> boardSelectionMaps() {
         List<MapDef> out = new ArrayList<>();
         for (MapDef md : maps) {
-            if (md != null && md.boardSelectionNeeded && md.possibleBoards.size() > 1) out.add(md);
+            if (md != null && md.boardSelectionNeeded) out.add(md);
         }
         return out;
     }
@@ -1299,6 +1322,10 @@ public class VmodModule {
      * in BoardPicker slot order (slot (0,0), (1,0), ...), preserving each board's grid/zones.
      */
     public void applyBoardSelection(MapDef md, List<BoardDef> selected) {
+        applyBoardSelection(md, selected, false);
+    }
+
+    public void applyBoardSelection(MapDef md, List<BoardDef> selected, boolean reverse) {
         if (md == null) return;
         List<BoardDef> use = new ArrayList<>();
         if (selected != null) {
@@ -1308,11 +1335,13 @@ public class VmodModule {
         }
         if (use.isEmpty() && !md.possibleBoards.isEmpty()) use.add(md.possibleBoards.get(0));
         md.boards.clear();
-        for (int i = 0; i < use.size(); i++) {
+        int n = use.size();
+        int cols = n <= 2 ? Math.max(1, n) : (int) Math.ceil(Math.sqrt(n));
+        for (int i = 0; i < n; i++) {
             BoardDef bd = copyBoardDef(use.get(i));
-            bd.col = i;
-            bd.row = 0;
-            bd.reversed = false;
+            bd.col = i % cols;
+            bd.row = i / cols;
+            bd.reversed = reverse && bd.reversible;
             md.boards.add(bd);
         }
         // Private maps that reuse this map's boards must follow the new selection.
@@ -1899,6 +1928,16 @@ public class VmodModule {
     }
 
     private void walk(Element e, MapDef currentMap, String group) {
+        try {
+            walkImpl(e, currentMap, group);
+        } catch (Throwable t) {
+            if (loadWarnings.size() < 80) {
+                loadWarnings.add((e == null ? "?" : local(e)) + ": " + t);
+            }
+        }
+    }
+
+    private void walkImpl(Element e, MapDef currentMap, String group) {
         String tag = local(e);
         String entryName = e.getAttribute("entryName");
         String g = group;
