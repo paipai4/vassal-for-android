@@ -4520,7 +4520,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         char nl = 10;
         StringBuilder sb = new StringBuilder();
-        sb.append("VASSAL for Android 0.1.9").append(nl);
+        sb.append("VASSAL for Android 0.1.10").append(nl);
         if (module != null) {
             sb.append("模块：").append(module.displayName()).append(nl);
             sb.append("版本：").append(module.version).append(nl);

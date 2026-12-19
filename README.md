@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.9（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.9 接入 VASSAL 原版模块翻译体系 `VASSAL.i18n.Translation` / `Module_*.properties`，支持模块和 `.vmdx` 扩展的语言资源包，并附带 EAK 简体中文翻译扩展。）
+当前版本：0.1.10（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.10 修复辅助表窗口打开后吞掉地图手势，修复点选第二个算子误移动，缩放较小时移动标记显示为紧凑 M 徽标，点击地图周边空白取消选中。）
 
 ## 当前已实现
 
@@ -713,3 +713,10 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
   - JVM：Agordat 1893（法语 `Module_fr_FR.properties`）验证 `fr_FR` 翻译生效（`Map.Destroyed Units.buttonName=Unités détruites`、`PlayerRoster.buttonText=Abandon`、阵营 `Italian=Italiens`、`Piece.Place Move=Mouvement`）；EAK + 中文扩展在 `en_US` 默认 Locale 下回退中文，模块名、阵营、剧本、地图按钮、全部牌堆消息/名称、工具栏按钮、图表窗口与 68 条动作菜单均解析为中文；全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（仍仅 `_partial` 损坏 zip）。
   - 模拟器（debug）：安装 EAK v1.32 + 中文 `.vmdx` 后开始设置显示「Enemy Action: 哈尔科夫（双人版）」、苏军/德军/裁判单人、剧本 15.1–15.3 中文；进入 New Game 后顶栏与窗口按钮为「显示/隐藏算子」「掷骰」「战斗算子」「苏军指挥卡展示区」「德军指挥卡展示区」「苏军手牌」；命令卡展示区窗口标题/牌堆盖板显示中文（「苏军可用补充卡牌堆 × 11」「苏军抽牌堆 × 5」）；选中 `EAKh-sovcards-P-09_Reinf3` 操作条显示「抽牌(5)」「抽特定牌…」「翻面」「打出卡牌」「遮挡/揭示」「第40集团军预备队」「弃牌」；点击「弃牌」后卡牌进入苏军补充卡弃牌堆并刷新出「抽牌(1)」「将卡牌送回可用补充卡牌堆」；点击重洗后 12 张牌回到可用补充卡牌堆，日志使用中文牌堆名。
   - 残余：翻译键遵循 VASSAL 3.x 的组件前缀与 `Piece.<原文>` 约定；极少数自定义 Java trait 在普通 VASSAL 中不参与翻译机制的文本仍按原样显示；官方库全量 3641 模块未逐一实机回归；本轮仍仅本地 227 模块 JVM 回归 + Agordat/EAK 翻译实测。
+
+### 0.1.10 BCS/Dunkirk 辅助表手势、点选选择与移动标记修复（2026-12-19）
+- **辅助表打开后点击/拖动失效并触发信号弹**：`BoardView.handleChartWindowTouch` 此前只判断 `activeChart != null`，只要打开过辅助表（ChartWindow，包括 Axis/Allied Reinfs 等地图辅助表），此后主地图上的 ACTION_MOVE/ACTION_UP 会被辅助表处理器接管；主地图只收到 DOWN，手势无法完成，GestureDetector 保持 DOWN 直到长按超时，空白处长按触发 `Flare`（信号弹），看起来“点什么都变信号弹”，在 BCS-Danger Forward 与敦刻尔克均可复现。新增 `chartTouchActive` 归属状态：仅当前手势在辅助表矩形内 ACTION_DOWN 时辅助表才处理后续 MOVE/UP/CANCEL；地图上的手势完整交还主地图，辅助表拖动/缩放/内嵌地图/跨窗拖算子不受影响。
+- **点选第二个算子误移动**：`onSingleTapUp` 的点击移动只允许目标为空地（`p == null && isWorldOnMap`）；点击另一个算子改为直接选中新算子（同格堆叠也选中该枚/切叠），不再把已选算子移到被点中的算子位置；拖动已选算子仍按原手势移动。
+- **空白处/页面周边取消选中**：点击地图棋盘之外的页面空白（以及点击空白处空白边距）会清除已选算子，取消底部操作条；同时清除 `lastMovedPieces` 的旧红色边框，避免出现两个红框。
+- **移动后 MOVE/MOVED 标记**：模块的 `Moved-Marker-3.png`（BCS 为竖排红色 MOVED 字样）在正常缩放仍按原图绘制；缩放到很小（模块图标屏幕高度 <15px，原竖排字母已不可辨认）时，改为在棋子旁绘制屏幕固定大小的红底白字 **M** 徽标；`GPiece.drawMoved` 仍遵守 `showMarkMoved` 与 `hasMoved`。同时把棋子/选中/最后移动高亮边框的圆角限制在棋子尺寸的 12% 内，避免缩小时红框退化成圆形。
+- **实测**：BCS-Danger Forward 5.2 Cent Beach（debug）：拖拽 `Am 3/179 45 Inf Div Inf Bn` 后消息 `26.06 -> 31.09`，棋子旁出现清晰 M 徽标且红色选中框保持矩形；点选 A 堆叠（USS Philadelphia/HMS Abercrombie）再点选 B（Am 3/179 45 Inf Div Inf Bn）成功切换选中、未移动且有 CounterDetailViewer 详情；点白色页面边距取消选中。打开 Chart Window 后拖动辅助表、平移主地图、在主地图上选中 `Blue-Red VP Hex Marker`、点击页面空白取消选中均正常，无信号弹误触。敦刻尔克及使用辅助表/Flare 的其他模块共用同一手势路径；JVM 227 模块回归结果继续通过（8 个失败仍仅 `_partial` 损坏 zip）。

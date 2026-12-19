@@ -913,9 +913,62 @@ public class GPiece {
         if (bmp == null) {
             return;
         }
+        // The module marker (BCS uses a tall vertical "MOVED" graphic) becomes
+        // unreadable when zoomed far out. Fall back to a compact, zoom-independent
+        // "M" badge on screen so moved state stays legible; at normal zoom the
+        // module's own marker is unchanged.
+        float mapScale = canvasScale(canvas);
+        if (mapScale > 0.001f && bmp.getHeight() * mapScale < 15f) {
+            drawMovedBadge(canvas);
+            return;
+        }
         float left = x + t.movedXOff;
         float top = y + t.movedYOff;
         canvas.drawBitmap(bmp, null, new RectF(left, top, left + bmp.getWidth(), top + bmp.getHeight()), paint);
+    }
+
+    private static float canvasScale(Canvas canvas) {
+        try {
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            canvas.getMatrix(m);
+            float[] v = new float[9];
+            m.getValues(v);
+            float det = v[0] * v[4] - v[1] * v[3];
+            return (float) Math.sqrt(Math.abs(det));
+        } catch (Throwable ignored) {
+            return 1f;
+        }
+    }
+
+    private void drawMovedBadge(Canvas canvas) {
+        try {
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            canvas.getMatrix(m);
+            float[] pt = new float[]{x, y};
+            m.mapPoints(pt);
+            canvas.save();
+            canvas.setMatrix(null);
+            float cx = pt[0] + 13f;
+            float cy = pt[1] - 13f;
+            float r = 10.5f;
+            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bg.setColor(0xFFD32F2F);
+            canvas.drawRoundRect(cx - r, cy - r, cx + r, cy + r, 4f, 4f, bg);
+            Paint bd = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bd.setStyle(Paint.Style.STROKE);
+            bd.setStrokeWidth(1.5f);
+            bd.setColor(0xFFFFFFFF);
+            canvas.drawRoundRect(cx - r, cy - r, cx + r, cy + r, 4f, 4f, bd);
+            Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tp.setColor(0xFFFFFFFF);
+            tp.setTypeface(Typeface.DEFAULT_BOLD);
+            tp.setTextSize(15f);
+            tp.setTextAlign(Paint.Align.CENTER);
+            Paint.FontMetrics fm = tp.getFontMetrics();
+            canvas.drawText("M", cx, cy - (fm.ascent + fm.descent) / 2f, tp);
+            canvas.restore();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void drawMaskImage(Canvas canvas, Paint basePaint, String imageName) {

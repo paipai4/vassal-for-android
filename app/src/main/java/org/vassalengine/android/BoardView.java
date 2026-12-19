@@ -327,6 +327,8 @@ public class BoardView extends View {
     private static final int CW_ZOOM_OUT = 10;
     private final List<ChartWin> chartWindows = new ArrayList<>();
     private ChartWin activeChart;
+    /** True only while the current gesture began inside a floating ChartWindow. */
+    private boolean chartTouchActive;
     private int cwMode = CW_NONE;
     private int cwResizeEdges;
     private final RectF cwStartRect = new RectF();
@@ -405,6 +407,13 @@ public class BoardView extends View {
                 if (movedDuringGesture) {
                     return true;
                 }
+                // Desktop HighlightLastMoved clears its outline on the next mouse
+                // release; do the same so the old red frame does not linger beside
+                // the newly selected piece.
+                if (!lastMovedPieces.isEmpty()) {
+                    lastMovedPieces.clear();
+                    invalidate();
+                }
                 float sx = e.getX();
                 float sy = e.getY();
                 if (expandedStack != null && expandedCollapseRect != null) {
@@ -442,7 +451,10 @@ public class BoardView extends View {
                 if (selected != null && pieces != null && pieces.contains(selected)) {
                     boolean onMap = isWorldOnMap(wx, wy);
                     boolean sameSpot = p != null && sameStackPos(selected, p);
-                    if (onMap && !sameSpot && selected.canDrag(true)) {
+                    // Tap-to-move only targets empty map space. Tapping another counter
+                    // selects that counter instead of moving the current one onto it;
+                    // dragging the selected counter remains unchanged.
+                    if (p == null && onMap && selected.canDrag(true)) {
                         boolean moved = moveSelectedToTap(wx, wy);
                         if (moved) {
                             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -2924,7 +2936,8 @@ public class BoardView extends View {
                 hp.setStyle(Paint.Style.STROKE);
                 hp.setStrokeWidth(Math.max(1f, h.thickness) / Math.max(0.05f, scaleDenom));
                 hp.setColor(h.color);
-                canvas.drawRoundRect(r, 6f / Math.max(0.05f, scaleDenom), 6f / Math.max(0.05f, scaleDenom), hp);
+                float rr = outlineCorner(r, 6f / Math.max(0.05f, scaleDenom));
+                canvas.drawRoundRect(r, rr, rr, hp);
             }
         }
     }
@@ -3053,7 +3066,15 @@ public class BoardView extends View {
         hp.setStyle(Paint.Style.STROKE);
         hp.setStrokeWidth(Math.max(1f, thickness) / Math.max(0.02f, scaleDenom));
         hp.setColor(color);
-        canvas.drawRoundRect(r, 6f / Math.max(0.02f, scaleDenom), 6f / Math.max(0.02f, scaleDenom), hp);
+        float rr = outlineCorner(r, 6f / Math.max(0.02f, scaleDenom));
+        canvas.drawRoundRect(r, rr, rr, hp);
+    }
+
+    /** Keep highlight outlines rectangular on tiny zoomed-out counters instead of turning into circles. */
+    private static float outlineCorner(RectF r, float desiredWorld) {
+        if (r == null) return 0f;
+        float dim = Math.max(0f, Math.min(r.width(), r.height()));
+        return Math.min(Math.max(0f, desiredWorld), dim * 0.12f);
     }
 
     private void drawCounterDetail(Canvas canvas) {
@@ -3446,8 +3467,8 @@ public class BoardView extends View {
                 sp.setStyle(Paint.Style.STROKE);
                 sp.setStrokeWidth(Math.max(1f, mw.md.selectionThickness + 0.5f) / Math.max(0.05f, mw.fitScale));
                 sp.setColor(mw.md.selectionColor);
-                canvas.drawRoundRect(r, 8f / Math.max(0.05f, mw.fitScale),
-                    8f / Math.max(0.05f, mw.fitScale), sp);
+                float rr = outlineCorner(r, 8f / Math.max(0.05f, mw.fitScale));
+                canvas.drawRoundRect(r, rr, rr, sp);
                 if (hv != null) {
                     canvas.save();
                     canvas.translate(txOff, tyOff);
@@ -3810,6 +3831,7 @@ public class BoardView extends View {
         if (chartWindows.isEmpty()) return;
         chartWindows.clear();
         activeChart = null;
+        chartTouchActive = false;
         cwMode = CW_NONE;
         cwDragPiece = null;
         invalidate();
@@ -3834,6 +3856,7 @@ public class BoardView extends View {
         chartWindows.remove(cw);
         if (activeChart == cw) {
             activeChart = null;
+            chartTouchActive = false;
             cwMode = CW_NONE;
             cwDragPiece = null;
         }
@@ -4254,7 +4277,8 @@ public class BoardView extends View {
                 sp.setStyle(Paint.Style.STROKE);
                 sp.setStrokeWidth(Math.max(1f, md.selectionThickness + 0.5f) / Math.max(0.05f, s));
                 sp.setColor(md.selectionColor);
-                canvas.drawRoundRect(r, 6f / Math.max(0.05f, s), 6f / Math.max(0.05f, s), sp);
+                float rr = outlineCorner(r, 6f / Math.max(0.05f, s));
+                canvas.drawRoundRect(r, rr, rr, sp);
             }
         }
         canvas.restore();
@@ -4397,6 +4421,8 @@ public class BoardView extends View {
         int action = event.getActionMasked();
         float dens = getResources().getDisplayMetrics().density;
         if (action == MotionEvent.ACTION_DOWN) {
+            chartTouchActive = false;
+            cwMode = CW_NONE;
             if (module == null || chartWindows.isEmpty()) return false;
             float x = event.getX(), y = event.getY();
             ChartWin cw = null;
@@ -4408,7 +4434,9 @@ public class BoardView extends View {
                     break;
                 }
             }
+            // A gesture starting outside every chart window belongs to the map below.
             if (cw == null) return false;
+            chartTouchActive = true;
             bringChartToFront(cw);
             activeChart = cw;
             cwDownX = x;
@@ -4507,7 +4535,7 @@ public class BoardView extends View {
             return true;
         }
 
-        if (activeChart == null) return false;
+        if (!chartTouchActive || activeChart == null) return false;
         ChartWin cw = activeChart;
         float x = event.getX();
         float y = event.getY();
@@ -4627,6 +4655,7 @@ public class BoardView extends View {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             int mode = cwMode;
             cwMode = CW_NONE;
+            chartTouchActive = false;
             if (action == MotionEvent.ACTION_CANCEL) {
                 if (mode == CW_PIECE) revertChartPieceDrag();
                 return true;
@@ -4751,7 +4780,7 @@ public class BoardView extends View {
             activeChart = cw;
             return true;
         }
-        return true;
+        return chartTouchActive;
     }
 
     private boolean isWorldOnMap(float wx, float wy) {
@@ -5108,7 +5137,8 @@ public class BoardView extends View {
             selPaint.setStyle(Paint.Style.STROKE);
             selPaint.setStrokeWidth(Math.max(1f, (map == null ? 2 : map.selectionThickness) + 0.5f) / scale);
             selPaint.setColor(map == null ? 0xFFFFD54F : map.selectionColor);
-            canvas.drawRoundRect(r, 8f / scale, 8f / scale, selPaint);
+            float rr = outlineCorner(r, 8f / scale);
+            canvas.drawRoundRect(r, rr, rr, selPaint);
             if (map != null) drawSelectionHighlighters(canvas, selected, map, scale);
             if (sc != null) {
                 canvas.restore();
