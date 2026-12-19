@@ -80,6 +80,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
     private FlowLayout toolbarRow;
     private MaxHeightScrollView toolbarScroll;
     private Button toolbarMoreBtn;
+    private Button markUnmovedBtn;
     private TextView toolbarFoldBar;
     private boolean toolbarExpanded;
     private int toolbarLastWidth = -1;
@@ -4520,7 +4521,7 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         char nl = 10;
         StringBuilder sb = new StringBuilder();
-        sb.append("VASSAL for Android 0.1.11").append(nl);
+        sb.append("VASSAL for Android 0.1.12").append(nl);
         if (module != null) {
             sb.append("模块：").append(module.displayName()).append(nl);
             sb.append("版本：").append(module.version).append(nl);
@@ -4546,6 +4547,16 @@ public class GameActivity extends Activity implements BoardView.Listener {
         toolbarRow.addView(mkToolbarButton(R.drawable.ic_step, "步进", v -> boardView.redo()));
         toolbarRow.addView(mkToolbarButton(0, "联机", v -> showVassalOnlinePanel()));
         toolbarRow.addView(makeSeparator());
+        // Map-level "Mark all pieces on this map as not moved" (desktop
+        // PieceMover toolbar button). Keep it in the fixed prefix so modules
+        // with many tools (BCS has 30+) do not bury it behind "更多".
+        markUnmovedBtn = mkToolbarButton(0, "标记未移动", v -> {
+            if (boardView != null && module != null) {
+                VmodModule.MapDef mm = module.getMainMap();
+                if (mm != null) boardView.applyMapMarkUnmoved(mm);
+            }
+        });
+        markUnmovedBtn.setVisibility(View.GONE);
         moduleInsertIndex = toolbarRow.getChildCount();
         paletteButton = mkToolbarButton(R.drawable.ic_counter, "棋子", v -> togglePalette());
         toolbarRow.addView(paletteButton);
@@ -5469,6 +5480,20 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         int added = 0;
         VmodModule.MapDef mainMap = module.getMainMap();
+        if (markUnmovedBtn != null) {
+            if (mainMap != null && !"Never".equalsIgnoreCase(mainMap.markMovedOption)) {
+                Drawable muIcon = toolbarIcon(mainMap.markUnmovedIcon);
+                String muText = mainMap.markUnmovedText == null ? "" : mainMap.markUnmovedText;
+                if (muText.isEmpty()) muText = "标记未移动";
+                markUnmovedBtn.setText(muText);
+                applyToolbarIcon(markUnmovedBtn, muIcon, muText,
+                    mainMap.markUnmovedTooltip == null || mainMap.markUnmovedTooltip.isEmpty()
+                        ? "标记未移动" : mainMap.markUnmovedTooltip);
+                markUnmovedBtn.setVisibility(View.VISIBLE);
+                toolbarRow.addView(markUnmovedBtn, moduleInsertIndex++);
+                added++;
+            }
+        }
         String mainMapName = mainMap != null && mainMap.name != null ? mainMap.name : "";
         // ToolbarMenu entries fold the referenced sibling buttons into a popup (with
         // nested submenus); those buttons must not also appear on the toolbar itself.
@@ -5621,21 +5646,6 @@ public class GameActivity extends Activity implements BoardView.Listener {
         }
         if (mainMap != null) {
             final VmodModule.MapDef md = mainMap;
-            if (!"Never".equalsIgnoreCase(md.markMovedOption)) {
-                Drawable muIcon = toolbarIcon(md.markUnmovedIcon);
-                String label = md.markUnmovedText == null ? "" : md.markUnmovedText;
-                if (label.isEmpty() && muIcon == null) label = "标记未移动";
-                if (!label.isEmpty() || muIcon != null) {
-                    final String muLabel = label;
-                    Button mbBtn = mkToolbarButton(0, muLabel, v -> {
-                        if (boardView != null) boardView.applyMapMarkUnmoved(md);
-                    });
-                    applyToolbarIcon(mbBtn, muIcon, muLabel,
-                        md.markUnmovedTooltip == null || md.markUnmovedTooltip.isEmpty() ? "标记未移动" : md.markUnmovedTooltip);
-                    toolbarRow.addView(mbBtn, moduleInsertIndex++);
-                    added++;
-                }
-            }
             for (final VmodModule.MapButtonDef mb : md.mapButtons) {
                 if (mb == null) continue;
                 String label = mb.buttonText == null ? "" : mb.buttonText;

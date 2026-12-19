@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.11（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.11 修复「标记全部未移动 / 清除移动标记」与单枚 Mark Moved 联动：清除 moved 标记时按桌面 VASSAL 同步清空 Footprint 移动轨迹并重置轨迹状态；同时同步棋子 selected 状态使 Show Movement Trail 轨迹在选中时可见、取消选中按模块透明度隐藏，并禁止详情/预览/导出画布误绘轨迹。）
+当前版本：0.1.12（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.12 将地图级「标记未移动 / Mark all pieces on this map as not moved」固定显示在顶栏前缀并强制显示中文文字标签，不再被 BCS 等按钮较多的模块折叠进「更多 19」；0.1.11 修复清除 moved 标记联动清空 Footprint 移动轨迹，并同步 selected 状态使 Show Movement Trail 轨迹可见。）
 
 ## 当前已实现
 
@@ -727,3 +727,8 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
 - **移动轨迹显示修复**：`GPiece.selected` 此前没有任何赋值路径，`Footprint` 始终按 `unselectedTransparency` 绘制；BCS 的放置记录为选中 100%、未选中 0%，因此即使点击 `Show Movement Trail` 打开了全局可见性，轨迹仍全透明不可见。新增 `BoardView.syncSelectedFlags()` 在 `select`/`selectByIdentity`/`selectDeck`/每帧 `onDrawImpl` 同步选中状态：选中算子显示轨迹、点空白取消选中后按模块规则隐藏（BCS 0% 即隐藏），`lastMovedPieces` 仍保留 M 徽标；细线按桌面规则设最小屏幕线宽。另加 `GPiece.suppressTrail`，在 CounterDetailViewer 棋子预览、总览、辅助表嵌入地图和 PNG 导出这类非主地图画布中禁止绘制地图坐标系轨迹，修复打开轨迹后详情面板/预览里出现错位斜线的问题。
 - **工具栏入口**：桌面 `PieceMover.initButton` 为每张 `markMoved != Never` 的地图添加「Mark all pieces on this map as not moved」按钮；BCS `Main Map` 为 `Always` 且 `markUnmovedIcon="/images/unmoved.gif"`、`markUnmovedText=""`。Android 因 BCS 工具栏有 30 多个按钮，该图标按钮收在顶栏「更多 19 ▾」展开区（第三行第 2 个，提示 “Mark all pieces on this map as not moved”）。
 - **验证**：JVM 针对 BCS 同时含 `markmoved`+`footprint` 的棋子：预设 moved=true 与两点轨迹，`setMovedState(false)` 后 `hasMoved=false`、`trailPoints` 仅剩当前位置 1 点；移动后 `setMovedState(true)` 恢复 moved 并追加新轨迹点；全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（仍仅 `_partial` 损坏 zip）。模拟器 release 0.1.11（BCS-Danger Forward 5.2 Cent Beach）：拖拽 `Am 3/179 45 Inf Div Inf Bn` 26.06→30.11 后出现 M 徽标；点 `Show Movement Trail` 后选中状态显示从旧位置到当前位置的轨迹线，取消选中隐藏、重选恢复；点地图级按钮后 M 徽标与轨迹同时消失、撤销后两者同时恢复；单枚 `Mark Moved` 关闭时该棋子的 M 徽标与轨迹也一并清除；轨迹未再出现在 CounterDetailViewer 预览中。
+
+### 0.1.12 地图级「标记未移动」按钮固定可见（2026-12-19）
+- 用户反馈在 BCS 展开工具栏后仍“没有”清除移动标记按钮：实际上第二行「LOS」右侧那个竖排小图标就是 `markUnmovedIcon="/images/unmoved.gif"`，但模块 `markUnmovedText=""`，桌面/Android 仅显示 16px 图标且无悬停提示，难以辨认。
+- `GameActivity` 将地图级「标记未移动」按钮移到工具栏固定前缀（撤销/步进/联机之后、模块工具之前），不再被 `更多` 折叠隐藏；模块 `markUnmovedText` 为空时 Android 端强制显示中文文字「标记未移动」（附带模块图标与 tooltip），`markMoved="Never"` 的模块不添加该按钮。`addModuleToolbarButtons` 负责按主地图配置插入/配置按钮，其余模块工具仍按原顺序插入。
+- 实测：BCS-Danger Forward 5.2 Cent Beach 顶栏折叠状态直接显示「标记未移动」文字按钮，点击后清空 M 徽标和轨迹，撤销恢复；227 模块 JVM 回归保持通过（8 个仍仅 `_partial` 损坏 zip）。
