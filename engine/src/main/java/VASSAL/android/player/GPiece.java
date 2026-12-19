@@ -62,6 +62,8 @@ public class GPiece {
     public boolean selected;
     /** CounterDetailViewer "unrotatePieces": draw without FreeRotator rotation. */
     public boolean skipRotation;
+    /** Previews (CounterDetailViewer, exported images) must not draw map-space trails. */
+    public boolean suppressTrail;
     public String entryName = "";
     /** OCS StackOverride visibility (lazy default from trait kind). */
     public int ocsSecurity = -1;
@@ -1123,13 +1125,18 @@ public class GPiece {
     }
 
     private void drawTrail(Canvas canvas, Paint basePaint, Trait t) {
-        if (!isTrailVisible(t) || t.trailPoints.isEmpty()) {
+        if (suppressTrail || !isTrailVisible(t) || t.trailPoints.isEmpty()) {
             return;
         }
         int pct = selected ? t.trailSelectedTransparency : t.trailUnselectedTransparency;
+        // Desktop Footprint enforces a minimum 1px line on the map view;
+        // convert that to world units so thin trails stay visible at fit zoom.
+        float cs = canvasScale(canvas);
+        float strokeW = Math.max((float) t.trailLineWidth,
+            cs > 0.01f ? 1.5f / cs : 1.5f);
         Paint lineP = new Paint(Paint.ANTI_ALIAS_FLAG);
         lineP.setStyle(Paint.Style.STROKE);
-        lineP.setStrokeWidth(Math.max(1f, (float) t.trailLineWidth));
+        lineP.setStrokeWidth(strokeW);
         lineP.setColor(t.trailLineColor);
         lineP.setAlpha(trailAlpha(t.trailLineColor, pct));
         Paint fillP = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1138,7 +1145,7 @@ public class GPiece {
         fillP.setAlpha(trailAlpha(t.trailFillColor, pct));
         Paint strokeP = new Paint(Paint.ANTI_ALIAS_FLAG);
         strokeP.setStyle(Paint.Style.STROKE);
-        strokeP.setStrokeWidth(Math.max(1f, (float) t.trailLineWidth));
+        strokeP.setStrokeWidth(strokeW);
         strokeP.setColor(t.trailLineColor);
         strokeP.setAlpha(trailAlpha(t.trailLineColor, pct));
 
@@ -1213,6 +1220,40 @@ public class GPiece {
         t.trailPoints.clear();
         t.trailLastPointListSize = 0;
         t.trailPoints.add(new int[]{Math.round(x), Math.round(y)});
+    }
+
+    /**
+     * VASSAL sets the MOVED property on the whole piece so every trait reacts:
+     * markmoved flags flip and Footprint.setMoved initializes/records or clears
+     * the movement trail. Used by Mark All Pieces Unmoved and Mark Moved keys.
+     */
+    public void setMovedState(boolean moved) {
+        Trait basic = basic();
+        String mapName = basic == null || basic.mapName == null || "null".equals(basic.mapName)
+            ? "" : basic.mapName;
+        for (Trait t : traits) {
+            if ("markmoved".equals(t.kind)) {
+                t.hasMoved = moved;
+            } else if ("footprint".equals(t.kind)) {
+                if (!moved) {
+                    clearTrail(t);
+                } else {
+                    initTrail(t);
+                    if (t.trailStartMap == null || t.trailStartMap.isEmpty()) {
+                        t.trailStartMap = mapName;
+                    }
+                    int nx = Math.round(x);
+                    int ny = Math.round(y);
+                    int lastX = t.trailPoints.isEmpty() ? Integer.MIN_VALUE
+                        : t.trailPoints.get(t.trailPoints.size() - 1)[0];
+                    int lastY = t.trailPoints.isEmpty() ? Integer.MIN_VALUE
+                        : t.trailPoints.get(t.trailPoints.size() - 1)[1];
+                    if (lastX != nx || lastY != ny) {
+                        t.trailPoints.add(new int[]{nx, ny});
+                    }
+                }
+            }
+        }
     }
 
     public boolean isRestricted() {

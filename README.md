@@ -3,7 +3,7 @@
 把 VASSAL（Java 17 + Swing 桌面兵棋引擎，源码位于 `E:\dsh\vassal源码\vassal-main`）以**原生 Android 方式重写**为可安装 APK。
 目标是运行现成的 `.vmod` 模块，并把全部棋盘/棋子操作适配为**触屏手机手势**。
 
-当前版本：0.1.10（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.10 修复辅助表窗口打开后吞掉地图手势，修复点选第二个算子误移动，缩放较小时移动标记显示为紧凑 M 徽标，点击地图周边空白取消选中。）
+当前版本：0.1.11（内置阿拉曼战役、哈尔科夫攻防战、罗盘行动、敦刻尔克四个 vmod；0.1.11 修复「标记全部未移动 / 清除移动标记」与单枚 Mark Moved 联动：清除 moved 标记时按桌面 VASSAL 同步清空 Footprint 移动轨迹并重置轨迹状态；同时同步棋子 selected 状态使 Show Movement Trail 轨迹在选中时可见、取消选中按模块透明度隐藏，并禁止详情/预览/导出画布误绘轨迹。）
 
 ## 当前已实现
 
@@ -720,3 +720,10 @@ VASSAL 引擎为 LGPL-2.1 许可；本仓库为独立的 Android 移植实现。
 - **空白处/页面周边取消选中**：点击地图棋盘之外的页面空白（以及点击空白处空白边距）会清除已选算子，取消底部操作条；同时清除 `lastMovedPieces` 的旧红色边框，避免出现两个红框。
 - **移动后 MOVE/MOVED 标记**：模块的 `Moved-Marker-3.png`（BCS 为竖排红色 MOVED 字样）在正常缩放仍按原图绘制；缩放到很小（模块图标屏幕高度 <15px，原竖排字母已不可辨认）时，改为在棋子旁绘制屏幕固定大小的红底白字 **M** 徽标；`GPiece.drawMoved` 仍遵守 `showMarkMoved` 与 `hasMoved`。同时把棋子/选中/最后移动高亮边框的圆角限制在棋子尺寸的 12% 内，避免缩小时红框退化成圆形。
 - **实测**：BCS-Danger Forward 5.2 Cent Beach（debug）：拖拽 `Am 3/179 45 Inf Div Inf Bn` 后消息 `26.06 -> 31.09`，棋子旁出现清晰 M 徽标且红色选中框保持矩形；点选 A 堆叠（USS Philadelphia/HMS Abercrombie）再点选 B（Am 3/179 45 Inf Div Inf Bn）成功切换选中、未移动且有 CounterDetailViewer 详情；点白色页面边距取消选中。打开 Chart Window 后拖动辅助表、平移主地图、在主地图上选中 `Blue-Red VP Hex Marker`、点击页面空白取消选中均正常，无信号弹误触。敦刻尔克及使用辅助表/Flare 的其他模块共用同一手势路径；JVM 227 模块回归结果继续通过（8 个失败仍仅 `_partial` 损坏 zip）。
+
+### 0.1.11 清除移动标记与移动轨迹联动（2026-12-19）
+- **桌面语义**：`PieceMover` 的「Mark All Pieces Unmoved」对每枚棋子设置 `Properties.MOVED=false`；`MovementMarkable` 与 `Footprint` 都会响应，其中 `Footprint.setMoved(false)` 会清空 `pointList`（仅保留当前位置点）。因此桌面清除 moved 标记时会同时清除移动轨迹。
+- **Android 修复**：新增 `GPiece.setMovedState(boolean)`：同时更新所有 `markmoved` 的 `hasMoved` 并联动 `footprint`（`moved=false` 调用 `clearTrail` 清空轨迹点/重置 `trailLastPointListSize`/保留当前位置；`moved=true` 初始化轨迹、设置 `trailStartMap`、必要时追加当前点）。`BoardView.applyMapMarkUnmoved`（地图工具栏「标记未移动」/热键）改为对所有棋子调用 `setMovedState(false)`，即使 `markmoved=false` 但存在 `footprint` 轨迹也会清空，并同时清 `lastMovedPieces` 红框；单枚 `Mark Moved` / 自定义 `keyTrue` / `keyFalse` 也走同一 `setMovedState` 路径，关闭时同样清除该算子移动轨迹。状态变更继续进入快照/撤销/存档/在线差分。
+- **移动轨迹显示修复**：`GPiece.selected` 此前没有任何赋值路径，`Footprint` 始终按 `unselectedTransparency` 绘制；BCS 的放置记录为选中 100%、未选中 0%，因此即使点击 `Show Movement Trail` 打开了全局可见性，轨迹仍全透明不可见。新增 `BoardView.syncSelectedFlags()` 在 `select`/`selectByIdentity`/`selectDeck`/每帧 `onDrawImpl` 同步选中状态：选中算子显示轨迹、点空白取消选中后按模块规则隐藏（BCS 0% 即隐藏），`lastMovedPieces` 仍保留 M 徽标；细线按桌面规则设最小屏幕线宽。另加 `GPiece.suppressTrail`，在 CounterDetailViewer 棋子预览、总览、辅助表嵌入地图和 PNG 导出这类非主地图画布中禁止绘制地图坐标系轨迹，修复打开轨迹后详情面板/预览里出现错位斜线的问题。
+- **工具栏入口**：桌面 `PieceMover.initButton` 为每张 `markMoved != Never` 的地图添加「Mark all pieces on this map as not moved」按钮；BCS `Main Map` 为 `Always` 且 `markUnmovedIcon="/images/unmoved.gif"`、`markUnmovedText=""`。Android 因 BCS 工具栏有 30 多个按钮，该图标按钮收在顶栏「更多 19 ▾」展开区（第三行第 2 个，提示 “Mark all pieces on this map as not moved”）。
+- **验证**：JVM 针对 BCS 同时含 `markmoved`+`footprint` 的棋子：预设 moved=true 与两点轨迹，`setMovedState(false)` 后 `hasMoved=false`、`trailPoints` 仅剩当前位置 1 点；移动后 `setMovedState(true)` 恢复 moved 并追加新轨迹点；全量 JVM 回归 `SUMMARY modules=227 maps=1964 palette=108041 decoded=158422 failed=8`（仍仅 `_partial` 损坏 zip）。模拟器 release 0.1.11（BCS-Danger Forward 5.2 Cent Beach）：拖拽 `Am 3/179 45 Inf Div Inf Bn` 26.06→30.11 后出现 M 徽标；点 `Show Movement Trail` 后选中状态显示从旧位置到当前位置的轨迹线，取消选中隐藏、重选恢复；点地图级按钮后 M 徽标与轨迹同时消失、撤销后两者同时恢复；单枚 `Mark Moved` 关闭时该棋子的 M 徽标与轨迹也一并清除；轨迹未再出现在 CounterDetailViewer 预览中。

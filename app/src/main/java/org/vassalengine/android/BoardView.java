@@ -1381,6 +1381,7 @@ public class BoardView extends View {
             selected.clearPeeking();
         }
         selected = p;
+        syncSelectedFlags();
         if (p != null && !isStackExpanded(p)) {
             bringToFront(p);
         }
@@ -1399,8 +1400,31 @@ public class BoardView extends View {
             selected.clearPeeking();
         }
         selected = p;
+        syncSelectedFlags();
         if (listener != null) {
             listener.onSelectionChanged(p);
+        }
+    }
+
+    /**
+     * Keep GPiece.selected in sync with the map selection. Desktop VASSAL
+     * exposes SELECTED on the piece, and traits such as Footprint use it to
+     * pick selectedTransparency vs unselectedTransparency (BCS uses 0% for
+     * unselected trails, so an unsynced flag makes every trail invisible).
+     */
+    private void syncSelectedFlags() {
+        if (pieces != null) {
+            for (int i = 0; i < pieces.size(); i++) {
+                GPiece q = pieces.get(i);
+                if (q != null) q.selected = (q == selected);
+            }
+        }
+        for (List<GPiece> list : mapPieces.values()) {
+            if (list == null) continue;
+            for (int i = 0; i < list.size(); i++) {
+                GPiece q = list.get(i);
+                if (q != null) q.selected = (q == selected);
+            }
         }
     }
 
@@ -1415,6 +1439,7 @@ public class BoardView extends View {
         }
         selected = null;
         selectedDeck = c;
+        syncSelectedFlags();
         invalidate();
         if (listener != null) {
             listener.onSelectionChanged(null);
@@ -3247,9 +3272,15 @@ public class BoardView extends View {
                 canvas.scale(gz, gz);
                 canvas.translate(-b.left, -b.top);
                 boolean oldSkip = p.skipRotation;
+                boolean oldSuppress = p.suppressTrail;
                 if (d.unrotatePieces) p.skipRotation = true;
-                p.draw(canvas, piecePaint);
-                p.skipRotation = oldSkip;
+                p.suppressTrail = true;
+                try {
+                    p.draw(canvas, piecePaint);
+                } finally {
+                    p.skipRotation = oldSkip;
+                    p.suppressTrail = oldSuppress;
+                }
                 canvas.restore();
                 if (d.showText && d.counterReportFormat != null && !d.counterReportFormat.trim().isEmpty()
                     && (!d.onlyShowFirstSummary || i == 0)) {
@@ -4265,7 +4296,7 @@ public class BoardView extends View {
             if (order != null) {
                 for (GPiece gp : order) {
                     if (gp == null || !pieceLayerVisible(md, gp)) continue;
-                    gp.draw(canvas, piecePaint);
+                    drawPreviewPiece(canvas, gp, piecePaint);
                 }
             }
             piecePaint.setAlpha(oldAlpha);
@@ -5030,6 +5061,7 @@ public class BoardView extends View {
         if (initialFitPending) {
             fitToScreen();
         }
+        syncSelectedFlags();
         canvas.save();
         canvas.translate(tx, ty);
         canvas.scale(scale, scale);
@@ -6340,7 +6372,7 @@ public class BoardView extends View {
         }
         for (GPiece p : orderedPiecesForMap(md, piecesForOverview(md))) {
             if (p == null || p.invisibleToMe()) continue;
-            p.draw(canvas, piecePaint);
+            drawPreviewPiece(canvas, p, piecePaint);
         }
         if (vp != null) {
             Paint rp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -6489,6 +6521,18 @@ public class BoardView extends View {
         return sb.toString();
     }
 
+    /** Draw a piece in a non-map preview (overview, chart map, PNG export). */
+    private void drawPreviewPiece(Canvas canvas, GPiece p, Paint paint) {
+        if (p == null) return;
+        boolean oldSuppress = p.suppressTrail;
+        p.suppressTrail = true;
+        try {
+            p.draw(canvas, paint);
+        } finally {
+            p.suppressTrail = oldSuppress;
+        }
+    }
+
     public Bitmap exportMapBitmap() {
         if (map == null || module == null) return null;
         try {
@@ -6515,7 +6559,7 @@ public class BoardView extends View {
             }
             if (pieces != null) {
                 for (GPiece p : pieces) {
-                    if (p != null) p.draw(c, piecePaint);
+                    if (p != null) drawPreviewPiece(c, p, piecePaint);
                 }
             }
             drawDeckCoversFor(c, map.name);
@@ -7711,11 +7755,13 @@ public class BoardView extends View {
 
     private void handleMarkMovedKey(GPiece p, Trait t, String keyId) {
         if (!t.keyId.isEmpty() && t.keyId.equals(keyId)) {
-            t.hasMoved = !t.hasMoved;
+            // Desktop sets Properties.MOVED on the entire piece; Footprint
+            // clears (or initializes) its movement trail on the same call.
+            p.setMovedState(!t.hasMoved);
         } else if (!t.keyTrueId.isEmpty() && t.keyTrueId.equals(keyId)) {
-            t.hasMoved = true;
+            p.setMovedState(true);
         } else if (!t.keyFalseId.isEmpty() && t.keyFalseId.equals(keyId)) {
-            t.hasMoved = false;
+            p.setMovedState(false);
         }
     }
 
@@ -8114,6 +8160,13 @@ public class BoardView extends View {
                     any = true;
                     break;
                 }
+                // Footprint trails are cleared together with moved markers by
+                // desktop VASSAL's Mark All Pieces Unmoved button (even a
+                // single-point trail between the previous and current hex).
+                if ("footprint".equals(t.kind)) {
+                    any = true;
+                    break;
+                }
             }
             if (any) break;
         }
@@ -8121,12 +8174,14 @@ public class BoardView extends View {
             String before = snapshotState();
             for (GPiece p : list) {
                 if (p == null) continue;
-                for (Trait t : p.traits) {
-                    if ("markmoved".equals(t.kind)) t.hasMoved = false;
-                }
+                p.setMovedState(false);
             }
+            if (!lastMovedPieces.isEmpty()) lastMovedPieces.clear();
             invalidate();
             commitUndo(before);
+        } else if (!lastMovedPieces.isEmpty()) {
+            lastMovedPieces.clear();
+            invalidate();
         }
         String fmt = md.markUnmovedReport == null ? "" : md.markUnmovedReport;
         if (!fmt.trim().isEmpty()) {
